@@ -61,6 +61,7 @@
         <x-report.table-toolbar :refreshable="false" :column-trigger-action="false" />
     </div>
 
+    <x-report.table-loading :targets="$reportLoadingTargets">
     @if (empty($this->reports))
         <div class="mt-20 flex flex-col items-center gap-4">
             <span class="text-caption-text">Нет отчетов для отображения</span>
@@ -216,6 +217,7 @@
             </x-panel.scroll-panel>
         </div>
     @endif
+    </x-report.table-loading>
 
     <x-column-settings-modal
         :columns="$this->columnSettingsForModal()"

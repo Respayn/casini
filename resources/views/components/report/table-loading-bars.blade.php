@@ -1,17 +1,16 @@
 {{-- Полоска внутри настоящей ячейки. Отдельная таблица с равными колонками
      не совпадает с шапкой, когда отчёт шире экрана. --}}
 <style>
-    /* Шапка группы (название + стрелка) без полоски: иначе одна длинная «ёлка» на всю ширину. */
-    .report-table-loading tbody td:not(:has(table)):not(.report-group-header-cell) {
+    .report-table-loading tbody td:not(:has(table)) {
         position: relative;
         color: transparent !important;
     }
 
-    .report-table-loading tbody td:not(:has(table)):not(.report-group-header-cell) > * {
+    .report-table-loading tbody td:not(:has(table)) > * {
         visibility: hidden;
     }
 
-    .report-table-loading tbody td:not(:has(table)):not(.report-group-header-cell)::after {
+    .report-table-loading tbody td:not(:has(table))::after {
         content: "";
         position: absolute;
         left: 10px;
