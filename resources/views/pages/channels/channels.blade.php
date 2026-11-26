@@ -167,7 +167,7 @@
                                     $clientProjectStripe++;
                                     $rowPending = $this->isRefreshRowPending((int) $row->id);
                                 @endphp
-                                @if ($queryData->grouping->value === 'none')
+                                @if ($isFlatView)
                                     <x-data.table-row
                                         wire:key="row.{{ $row->id }}"
                                         :bg-color="$rowBgColor"
