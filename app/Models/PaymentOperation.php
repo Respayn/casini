@@ -37,6 +37,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string|null $comment
  * @property Carbon|null $opened_at
  * @property Carbon|null $unprocessed_notified_at
+ * @property bool $hidden_by_user
  * @property Payment $payment
  * @property Project|null $project
  * @property User|null $manager
@@ -76,6 +77,7 @@ class PaymentOperation extends Model
         'comment',
         'opened_at',
         'unprocessed_notified_at',
+        'hidden_by_user',
     ];
 
     protected $casts = [
@@ -96,6 +98,7 @@ class PaymentOperation extends Model
         'advertising_system' => AdvertisingSystem::class,
         'opened_at' => 'datetime',
         'unprocessed_notified_at' => 'datetime',
+        'hidden_by_user' => 'boolean',
     ];
 
     public function payment(): BelongsTo

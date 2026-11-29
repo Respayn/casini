@@ -327,8 +327,11 @@ class PaymentServiceDrsTest extends TestCase
         $this->assertSame($inn, $operation->payment->client->inn);
         $this->assertSame(2, $operation->order);
 
-        $send([['PaymentNumber' => $number, 'PaymentDate' => $payment['PaymentDate'], 'Payer' => 'ИП Тест ДРС',
-            'InnPayer' => $inn, 'Total' => 0, 'Canceled' => true, 'Purpose' => '']])->assertOk();
+        $send([[
+            'PaymentNumber' => $number,
+            'PaymentDate' => $payment['PaymentDate'],
+            'Canceled' => true,
+        ]])->assertOk();
 
         $this->assertSoftDeleted($operation->payment);
     }
@@ -348,17 +351,203 @@ class PaymentServiceDrsTest extends TestCase
         $service->processPayments([PaymentData::from([
             'PaymentNumber' => $number,
             'PaymentDate' => new \DateTimeImmutable('today'),
-            'Payer' => 'Тест ДРС',
-            'InnPayer' => '1234567890',
-            'ContractNumber' => null,
-            'Total' => 0,
             'Canceled' => true,
-            'Purpose' => '',
         ])]);
 
         $left = Payment::query()->where('number', $number)->where('source', PaymentSource::FROM_1C)->get();
         $this->assertCount(1, $left);
         $this->assertSame($lastYear->format('Y'), $left->first()->received_date->format('Y'));
+    }
+
+    public function test_credit_rejects_inaccessible_client(): void
+    {
+        $owner = User::factory()->create();
+        $stranger = User::factory()->create();
+        $service = app(PaymentService::class);
+        $client = Client::query()->create(['name' => 'Чужой клиент ДРС', 'manager_id' => $owner->id]);
+
+        $credit = $service->newCreditForm();
+        $credit->clientId = $client->id;
+        $credit->creditAmount = 10300;
+        $credit->advertisingSystem = AdvertisingSystem::Yandex->value;
+
+        try {
+            $service->createCredit($stranger, $credit, self::CAN_ALL);
+            $this->fail('Кредит чужому клиенту не должен создаваться');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('form.clientId', $e->errors());
+        }
+
+        $this->assertSame(0, PaymentOperation::query()
+            ->whereHas('payment', fn ($query) => $query->where('client_id', $client->id))
+            ->count());
+    }
+
+    public function test_second_settlement_sees_remaining_fee_debt(): void
+    {
+        $user = User::factory()->create();
+        $service = app(PaymentService::class);
+        $client = Client::query()->create(['name' => 'Долг по сбору конкуренция', 'manager_id' => $user->id]);
+
+        foreach ([10300, 10300] as $amount) {
+            $credit = $service->newCreditForm();
+            $credit->clientId = $client->id;
+            $credit->creditAmount = $amount;
+            $credit->advertisingSystem = AdvertisingSystem::Yandex->value;
+            $service->createCredit($user, $credit, self::CAN_ALL);
+        }
+
+        $this->assertSame(600.0, $service->getClientFeeDebt($client->id));
+
+        $first = $service->newCreditForm();
+        $first->clientId = $client->id;
+        $first->creditAmount = 10300;
+        $first->advertisingSystem = AdvertisingSystem::Yandex->value;
+        $first->includeFeeDebt = true;
+        $service->createCredit($user, $first, self::CAN_ALL);
+
+        $this->assertSame(300.0, $service->getClientFeeDebt($client->id));
+
+        $second = $service->newCreditForm();
+        $second->clientId = $client->id;
+        $second->creditAmount = 10300;
+        $second->advertisingSystem = AdvertisingSystem::Yandex->value;
+        $second->includeFeeDebt = true;
+        $service->createCredit($user, $second, self::CAN_ALL);
+
+        $settlements = PaymentOperation::query()
+            ->whereHas('payment', fn ($query) => $query->where('client_id', $client->id))
+            ->orderBy('id')
+            ->get();
+        $this->assertSame(600.0, $settlements[2]->included_fee_debt);
+        $this->assertSame(300.0, $settlements[3]->included_fee_debt);
+        $this->assertSame(300.0, $service->getClientFeeDebt($client->id));
+    }
+
+    public function test_fee_debt_remains_after_fee_disabled(): void
+    {
+        $user = User::factory()->create();
+        $service = app(PaymentService::class);
+        $client = Client::query()->create([
+            'name' => 'Старый долг после отключения',
+            'manager_id' => $user->id,
+            'ad_fee_type' => FeeType::THREE_PERCENT,
+        ]);
+
+        $credit = $service->newCreditForm();
+        $credit->clientId = $client->id;
+        $credit->creditAmount = 10300;
+        $credit->advertisingSystem = AdvertisingSystem::Yandex->value;
+        $service->createCredit($user, $credit, self::CAN_ALL);
+        $this->assertSame(300.0, $service->getClientFeeDebt($client->id));
+
+        $client->update([
+            'ad_fee_type' => FeeType::NONE,
+            'ad_fee_changed_at' => today(),
+        ]);
+
+        $this->assertSame(300.0, $service->getClientFeeDebt($client->id));
+
+        $newCredit = $service->newCreditForm();
+        $newCredit->clientId = $client->id;
+        $newCredit->creditAmount = 10300;
+        $newCredit->advertisingSystem = AdvertisingSystem::Yandex->value;
+        $service->createCredit($user, $newCredit, self::CAN_ALL);
+
+        $latest = PaymentOperation::query()
+            ->whereHas('payment', fn ($query) => $query->where('client_id', $client->id))
+            ->latest('id')
+            ->firstOrFail();
+        $this->assertSame(0.0, $latest->fee_amount);
+        $this->assertSame(300.0, $service->getClientFeeDebt($client->id));
+    }
+
+    public function test_1c_resend_recalculates_opened_unsent_and_keeps_sent(): void
+    {
+        $user = User::factory()->create();
+        $service = app(PaymentService::class);
+        $number = 'TEST-DRS-RESYNC-'.uniqid();
+        $service->processPayments([$this->paymentData($number, 10300)]);
+        $operation = $this->operationByNumber($number);
+
+        $form = $service->openOperation($user, $operation->id);
+        $form->creditAmount = 300;
+        $form->advertisingSystem = AdvertisingSystem::Yandex->value;
+        $service->saveOperation($user, $form, self::CAN_ALL);
+
+        $service->processPayments([$this->paymentData($number, 20600)]);
+        $operation->refresh();
+        $this->assertSame(20600.0, $operation->bank_received_amount);
+        $this->assertSame(20300.0, $operation->cabinet_top_up_amount);
+        $this->assertSame(591.26, $operation->fee_amount);
+        $this->assertSame(19708.74, $operation->ad_cabinet_amount);
+
+        $form = $service->openOperation($user, $operation->id);
+        $form->isSentToCabinet = true;
+        $form->advertisingSystem = AdvertisingSystem::Yandex->value;
+        $service->saveOperation($user, $form, self::CAN_ALL);
+
+        $service->processPayments([$this->paymentData($number, 50000)]);
+        $operation->refresh();
+        $this->assertSame(20600.0, $operation->bank_received_amount);
+        $this->assertSame(20300.0, $operation->cabinet_top_up_amount);
+        $this->assertSame(19708.74, $operation->ad_cabinet_amount);
+    }
+
+    public function test_1c_restores_missing_row_but_keeps_user_hidden(): void
+    {
+        $user = User::factory()->create();
+        $user->givePermissionTo(Permission::findOrCreate('full '.PermissionGroup::ADVERTISING_FUNDS_MOVEMENT->value));
+        $service = app(PaymentService::class);
+        $number = 'TEST-DRS-RESTORE-'.uniqid();
+        $date = new \DateTimeImmutable('today');
+        $client = Client::query()->firstOrCreate(
+            ['inn' => sprintf('%010d', crc32($number) % 10000000000)],
+            ['name' => 'Тест восстановление '.$number]
+        );
+
+        $payload = fn (array $invoices, float $total) => PaymentData::from([
+            'PaymentNumber' => $number,
+            'PaymentDate' => $date,
+            'Payer' => $client->name,
+            'InnPayer' => $client->inn,
+            'Total' => $total,
+            'Canceled' => false,
+            'Purpose' => 'Оплата',
+            'invoices' => InvoiceData::collection($invoices),
+        ]);
+        $row = fn (string $invoice, float $sum, int $order) => [
+            'invoice_number' => $invoice,
+            'invoice_date' => $date,
+            'sum' => $sum,
+            'order' => $order,
+        ];
+
+        $service->processPayments([$payload([$row('A', 1000, 1), $row('B', 2000, 2)], 3000)]);
+        $first = PaymentOperation::query()
+            ->whereHas('payment', fn ($query) => $query->where('number', $number))
+            ->where('order', 1)
+            ->firstOrFail();
+        $second = PaymentOperation::query()
+            ->whereHas('payment', fn ($query) => $query->where('number', $number))
+            ->where('order', 2)
+            ->firstOrFail();
+
+        $service->processPayments([$payload([$row('A', 1000, 1)], 1000)]);
+        $this->assertTrue($second->fresh()->trashed());
+        $this->assertFalse((bool) $second->fresh()->hidden_by_user);
+
+        $service->processPayments([$payload([$row('A', 1000, 1), $row('B', 2000, 2)], 3000)]);
+        $this->assertFalse($second->fresh()->trashed());
+        $this->assertSame(1, PaymentOperation::withTrashed()
+            ->whereHas('payment', fn ($query) => $query->where('number', $number))
+            ->where('order', 2)
+            ->count());
+
+        $service->hideOperation($user, $first->id);
+        $service->processPayments([$payload([$row('A', 1000, 1), $row('B', 2000, 2)], 3000)]);
+        $this->assertTrue($first->fresh()->trashed());
+        $this->assertTrue((bool) $first->fresh()->hidden_by_user);
     }
 
     private function operationByNumber(string $number): PaymentOperation

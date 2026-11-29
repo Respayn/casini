@@ -37,14 +37,21 @@ class PaymentRepository implements PaymentRepositoryInterface
         foreach ($invoices as $index => $invoice) {
             $order = $invoice->order ?? $index + 1;
             $orders[] = $order;
+            $operation = $existing->get($order);
+
+            if ($operation !== null && $operation->trashed() && $operation->hidden_by_user) {
+                continue;
+            }
+
             $attributes = [
                 'invoice_number' => $invoice->invoiceNumber,
                 'invoice_date' => $invoice->invoiceDate,
-                'bank_received_amount' => $invoice->sum,
                 'payment_details' => $purpose,
             ];
 
-            $operation = $existing->get($order);
+            if ($operation === null || ! $operation->is_sent_to_cabinet) {
+                $attributes['bank_received_amount'] = $invoice->sum;
+            }
 
             if ($operation === null) {
                 PaymentOperation::create($attributes + [
@@ -58,10 +65,17 @@ class PaymentRepository implements PaymentRepositoryInterface
                 continue;
             }
 
+            if ($operation->trashed()) {
+                $operation->restore();
+            }
+
             $operation->update($attributes);
         }
 
-        $payment->operations()->whereNotIn('order', $orders)->delete();
+        $payment->operations()
+            ->whereNotIn('order', $orders)
+            ->where('hidden_by_user', false)
+            ->delete();
     }
 
     public function findByNumber(string $number, \DateTimeInterface $paymentDate): ?Payment
@@ -155,6 +169,7 @@ class PaymentRepository implements PaymentRepositoryInterface
     public function hideOperation(PaymentOperation $operation): void
     {
         $this->settleFeeDebt($operation->id, []);
+        $operation->update(['hidden_by_user' => true]);
         $operation->delete();
     }
 

@@ -46,18 +46,16 @@ class PaymentService
 
     public function processPayments(iterable $payments): void
     {
-        $this->db->transaction(function () use ($payments) {
-            foreach ($payments as $paymentData) {
-                try {
-                    $this->processPayment($paymentData);
-                } catch (\Exception $e) {
-                    Log::error('Payment processing failed', [
-                        'error' => $e->getMessage(),
-                        'data' => $paymentData->toArray(),
-                    ]);
-                }
+        foreach ($payments as $paymentData) {
+            try {
+                $this->processPayment($paymentData);
+            } catch (\Exception $e) {
+                Log::error('Payment processing failed', [
+                    'error' => $e->getMessage(),
+                    'data' => $paymentData->toArray(),
+                ]);
             }
-        });
+        }
     }
 
     /**
@@ -185,16 +183,11 @@ class PaymentService
     }
 
     /**
-     * Задолженность по сбору: сбор 3% платежей без галочки «Сбор в копилке» минус долг, уже вычтенный кнопкой «Да, учесть».
+     * Задолженность по сбору: уже записанный сбор платежей без галочки «Сбор в копилке» минус долг, уже вычтенный кнопкой «Да, учесть».
+     * Отключение новых начислений у клиента старый долг не обнуляет.
      */
     public function getClientFeeDebt(int $clientId, ?int $exceptOperationId = null): float
     {
-        $client = $this->paymentRepo->findClient($clientId);
-
-        if ($client === null || $client->ad_fee_type !== FeeType::THREE_PERCENT) {
-            return 0.0;
-        }
-
         $operations = $this->paymentRepo->getClientOperations($clientId, $exceptOperationId);
 
         $notInPiggyBank = $operations
@@ -234,36 +227,66 @@ class PaymentService
 
         $attributes = $this->checkboxAttributes($operation, $user, $form, $can);
 
-        if ($can['edit']) {
-            $isManual = $operation->payment->source === PaymentSource::MANUAL;
-            $form->topUpAmount = $this->topUpAmount(
-                $operation->bank_received_amount,
-                $isManual ? $operation->credit_amount : $form->creditAmount
-            );
-            $this->validateForm($form, false);
-            $clientId = $isManual ? (int) $form->clientId : $operation->payment->client_id;
-            $form->managerId = $clientId === $operation->payment->client_id && $operation->manager_id !== null
-                ? $operation->manager_id
-                : $this->getClientManagerId($clientId);
-            $form->feeIncluded = $this->isFeeIncluded($clientId, $operation->payment->received_date, $form->advertisingSystem);
-            $attributes += $this->moneyAttributes($form, $this->getClientFeeDebt($clientId, $operation->id));
-            $attributes += $this->detailAttributes($form);
-
-            if ($isManual) {
-                $this->paymentRepo->updateManualPayment($operation->payment, [
-                    'client_id' => $clientId,
-                ]);
-            } else {
-                $attributes['credit_amount'] = round($form->creditAmount, 2);
-            }
-        }
-
-        $this->db->transaction(function () use ($operation, $attributes, $can) {
+        if (! $can['edit']) {
             $this->paymentRepo->updateOperation($operation, $attributes);
 
-            if ($can['edit']) {
-                $this->settleFeeDebt($operation, $operation->payment->client_id, $attributes['included_fee_debt']);
-            }
+            return;
+        }
+
+        $isManual = $operation->payment->source === PaymentSource::MANUAL;
+        $oldClientId = $operation->payment->client_id;
+        $clientId = $isManual ? (int) $form->clientId : $oldClientId;
+        $this->ensureClientVisible($user, $clientId);
+
+        $form->topUpAmount = $this->topUpAmount(
+            $operation->bank_received_amount,
+            $isManual ? $operation->credit_amount : $form->creditAmount
+        );
+        $this->validateForm($form, false);
+        $form->managerId = $clientId === $oldClientId && $operation->manager_id !== null
+            ? $operation->manager_id
+            : $this->getClientManagerId($clientId);
+        $form->feeIncluded = $this->isFeeIncluded($clientId, $operation->payment->received_date, $form->advertisingSystem);
+        $attributes += $this->detailAttributes($form);
+
+        if (! $isManual) {
+            $attributes['credit_amount'] = round($form->creditAmount, 2);
+        }
+
+        $this->withClientFeeDebtLocks([$oldClientId, $clientId], function () use (
+            $operation,
+            $attributes,
+            $form,
+            $isManual,
+            $oldClientId,
+            $clientId
+        ) {
+            $this->db->transaction(function () use (
+                $operation,
+                $attributes,
+                $form,
+                $isManual,
+                $oldClientId,
+                $clientId
+            ) {
+                $money = $this->moneyAttributes($form, $this->getClientFeeDebt($clientId, $operation->id));
+                $attributes += $money;
+
+                if ($isManual && $clientId !== $oldClientId) {
+                    $this->settleFeeDebt($operation, $oldClientId, 0);
+                    $this->paymentRepo->updateManualPayment($operation->payment, [
+                        'client_id' => $clientId,
+                    ]);
+                    $operation->setRelation('payment', $operation->payment->fresh());
+                } elseif ($isManual) {
+                    $this->paymentRepo->updateManualPayment($operation->payment, [
+                        'client_id' => $clientId,
+                    ]);
+                }
+
+                $this->paymentRepo->updateOperation($operation, $attributes);
+                $this->settleFeeDebt($operation->fresh(['payment']), $clientId, $attributes['included_fee_debt']);
+            });
         });
     }
 
@@ -276,28 +299,32 @@ class PaymentService
         $this->validateForm($form, true);
 
         $clientId = (int) $form->clientId;
+        $this->ensureClientVisible($user, $clientId);
         $form->feeIncluded = $this->isFeeIncluded($clientId, $form->operationDate, $form->advertisingSystem);
         $form->creditAmount = -abs($form->creditAmount);
         $form->topUpAmount = $this->topUpAmount(0, $form->creditAmount);
-        $attributes = ['credit_amount' => round($form->creditAmount, 2), 'opened_at' => now()]
-            + $this->moneyAttributes($form, $this->getClientFeeDebt($clientId))
-            + $this->detailAttributes($form);
 
-        // Номер кредита = максимум + 1: без блокировки два одновременных сохранения получат один номер.
-        Cache::lock('drs:manual-payment-number', 10)->block(5, fn () => $this->db->transaction(
-            function () use ($user, $form, $can, $clientId, $attributes) {
-                $operation = $this->paymentRepo->createManualOperation(
-                    $clientId,
-                    Carbon::parse($form->operationDate ?: $this->agencyToday()->toDateString()),
-                    $attributes
-                );
-                $this->paymentRepo->updateOperation(
-                    $operation,
-                    $this->checkboxAttributes($operation, $user, $form, $can)
-                );
-                $this->settleFeeDebt($operation, $clientId, $attributes['included_fee_debt']);
-            }
-        ));
+        $this->withClientFeeDebtLocks([$clientId], function () use ($user, $form, $can, $clientId) {
+            // Номер кредита = максимум + 1: без блокировки два одновременных сохранения получат один номер.
+            Cache::lock('drs:manual-payment-number', 10)->block(5, function () use ($user, $form, $can, $clientId) {
+                $this->db->transaction(function () use ($user, $form, $can, $clientId) {
+                    $attributes = ['credit_amount' => round($form->creditAmount, 2), 'opened_at' => now()]
+                        + $this->moneyAttributes($form, $this->getClientFeeDebt($clientId))
+                        + $this->detailAttributes($form);
+
+                    $operation = $this->paymentRepo->createManualOperation(
+                        $clientId,
+                        Carbon::parse($form->operationDate ?: $this->agencyToday()->toDateString()),
+                        $attributes
+                    );
+                    $this->paymentRepo->updateOperation(
+                        $operation,
+                        $this->checkboxAttributes($operation, $user, $form, $can)
+                    );
+                    $this->settleFeeDebt($operation, $clientId, $attributes['included_fee_debt']);
+                });
+            });
+        });
     }
 
     public function toggleFlag(User $user, int $operationId, string $flag, bool $value): void
@@ -405,49 +432,66 @@ class PaymentService
     private function processPayment(PaymentData $data): void
     {
         if ($data->Canceled) {
-            $this->cancelPayment($data);
+            $this->db->transaction(fn () => $this->cancelPayment($data));
 
             return;
         }
 
         $client = $this->resolveClient($data);
-        $payment = $this->paymentRepo->upsertPayment(
-            $data->PaymentNumber,
-            Carbon::parse($data->PaymentDate),
-            $client->id
-        );
 
-        $this->paymentRepo->syncInvoices(
-            $payment,
-            $this->parseInvoices($data->invoices),
-            $data->Purpose ?? ''
-        );
+        $this->withClientFeeDebtLocks([$client->id], function () use ($data, $client) {
+            $this->db->transaction(function () use ($data, $client) {
+                $payment = $this->paymentRepo->upsertPayment(
+                    $data->PaymentNumber,
+                    Carbon::parse($data->PaymentDate),
+                    $client->id
+                );
 
-        $this->applyDefaultFee($payment, $client);
+                $this->paymentRepo->syncInvoices(
+                    $payment,
+                    $this->parseInvoices($data->invoices ?? InvoiceData::collection([])),
+                    $data->Purpose ?? ''
+                );
 
-        if ($payment->wasRecentlyCreated) {
-            $this->notifyFundsReceived($payment, $client, (float) $data->Total);
-        }
+                $this->applyFeeAfterSync($payment, $client);
+
+                if ($payment->wasRecentlyCreated) {
+                    $this->notifyFundsReceived($payment, $client, (float) ($data->Total ?? 0));
+                }
+            });
+        });
     }
 
-    private function applyDefaultFee(Payment $payment, Client $client): void
+    /**
+     * Неотправленную операцию пересчитывает по новой сумме из 1С, сохраняя возврат кредита и ответ «Да, учесть».
+     * Уже отправленную в кабинет не меняет.
+     */
+    private function applyFeeAfterSync(Payment $payment, Client $client): void
     {
-        $feeType = $this->clientFeeType($client, $payment->received_date);
-
         foreach ($this->paymentRepo->getPaymentOperations($payment) as $operation) {
-            if ($operation->opened_at !== null || $operation->is_sent_to_cabinet) {
+            if ($operation->is_sent_to_cabinet) {
                 continue;
             }
 
+            $feeIncluded = ($operation->advertising_system?->chargesAdFee() ?? true)
+                && $this->clientFeeType($client, $payment->received_date) === FeeType::THREE_PERCENT;
             $topUp = $this->topUpAmount($operation->bank_received_amount, $operation->credit_amount);
-            $fee = $feeType->feeFrom($topUp);
+            $ownFee = ($feeIncluded ? FeeType::THREE_PERCENT : FeeType::NONE)->feeFrom($topUp);
+            $includeDebt = $operation->included_fee_debt > 0;
+            $feeDebt = $includeDebt ? $this->getClientFeeDebt($client->id, $operation->id) : 0.0;
+            $includedFeeDebt = $includeDebt ? min($feeDebt, max(0, $topUp - $ownFee)) : 0.0;
 
             $this->paymentRepo->updateOperation($operation, [
                 'cabinet_top_up_amount' => $topUp,
-                'fee_included' => $feeType === FeeType::THREE_PERCENT,
-                'fee_amount' => $fee,
-                'ad_cabinet_amount' => round($topUp - $fee, 2),
+                'fee_included' => $feeIncluded,
+                'fee_amount' => round($ownFee + $includedFeeDebt, 2),
+                'included_fee_debt' => round($includedFeeDebt, 2),
+                'ad_cabinet_amount' => round($topUp - $ownFee - $includedFeeDebt, 2),
             ]);
+
+            if ($includeDebt) {
+                $this->settleFeeDebt($operation->fresh(['payment']), $client->id, $includedFeeDebt);
+            }
         }
     }
 
@@ -500,8 +544,8 @@ class PaymentService
     private function resolveClient(PaymentData $data): Client
     {
         return Client::firstOrCreate(
-            ['inn' => $data->InnPayer],
-            ['name' => $data->Payer]
+            ['inn' => (string) $data->InnPayer],
+            ['name' => (string) ($data->Payer ?? $data->InnPayer)]
         );
     }
 
@@ -518,6 +562,33 @@ class PaymentService
             || $user->hasAnyPermission(['full '.PermissionGroup::ADVERTISING_FUNDS_MOVEMENT->value]);
 
         return $seesAll ? null : $user->id;
+    }
+
+    private function ensureClientVisible(User $user, int $clientId): void
+    {
+        $visible = $this->paymentRepo->getVisibleClients($this->visibleForUserId($user));
+
+        if (! $visible->contains('id', $clientId)) {
+            throw ValidationException::withMessages(['form.clientId' => 'Клиент недоступен']);
+        }
+    }
+
+    /**
+     * @param  list<int>  $clientIds
+     */
+    private function withClientFeeDebtLocks(array $clientIds, callable $callback): mixed
+    {
+        $ids = array_values(array_unique(array_map('intval', $clientIds)));
+        sort($ids);
+
+        $run = $callback;
+
+        foreach (array_reverse($ids) as $id) {
+            $previous = $run;
+            $run = fn () => Cache::lock('drs:fee-debt:'.$id, 10)->block(5, $previous);
+        }
+
+        return $run();
     }
 
     private function validateForm(DrsOperationFormData $form, bool $isCredit): void

@@ -15,25 +15,25 @@ class PaymentData extends Data
         #[Rule('required|date')]
         public \DateTimeImmutable $PaymentDate,
 
-        #[Rule('required|string|max:255')]
-        public string $Payer,
-
-        #[Rule(['required', 'regex:/^(\d{10}|\d{12})$/'])]
-        public string $InnPayer,
-
-        #[Rule('nullable|string|max:100')]
-        public ?string $ContractNumber,
-
-        #[Rule('required|numeric|min:0')]
-        public float $Total,
-
         #[Rule('required|boolean')]
         public bool $Canceled,
 
-        #[Rule('nullable|string')]
-        public ?string $Purpose,
+        #[Rule('nullable|string|max:255')]
+        public ?string $Payer = null,
 
-        /** @var InvoiceData[] */
+        #[Rule(['nullable', 'regex:/^(\d{10}|\d{12})$/'])]
+        public ?string $InnPayer = null,
+
+        #[Rule('nullable|string|max:100')]
+        public ?string $ContractNumber = null,
+
+        #[Rule('nullable|numeric|min:0')]
+        public ?float $Total = null,
+
+        #[Rule('nullable|string')]
+        public ?string $Purpose = null,
+
+        /** @var InvoiceData[]|null */
         #[Rule('required_unless:Canceled,true|array|min:1')]
         public ?DataCollection $invoices = null
     ) {}

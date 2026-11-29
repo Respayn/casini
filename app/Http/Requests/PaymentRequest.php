@@ -21,8 +21,9 @@ class PaymentRequest extends FormRequest
             'data' => 'present|array',
             'data.*.PaymentNumber' => 'required|string|max:50',
             'data.*.PaymentDate' => 'required|date',
-            'data.*.InnPayer' => ['required', 'regex:/^(\d{10}|\d{12})$/'],
-            'data.*.Total' => 'required|numeric|min:0',
+            'data.*.Canceled' => 'required|boolean',
+            'data.*.InnPayer' => ['required_unless:data.*.Canceled,true', 'nullable', 'regex:/^(\d{10}|\d{12})$/'],
+            'data.*.Total' => 'required_unless:data.*.Canceled,true|nullable|numeric|min:0',
             'data.*.invoices' => 'required_unless:data.*.Canceled,true|array|min:1',
         ];
     }
