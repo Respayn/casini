@@ -11,6 +11,7 @@ class YandexMetrikaSearchEnginesStats
         private int $projectId,
         private string $searchEngine,
         private DateTimeImmutable $month,
+        private string $grain,
         private int $visits,
         private int $conversions
     ) {}
@@ -22,6 +23,7 @@ class YandexMetrikaSearchEnginesStats
             $data['project_id'],
             $data['search_engine'],
             MetrikaMonth::fromMixed($data['month']),
+            (string) ($data['grain'] ?? 'day'),
             (int) $data['visits'],
             (int) $data['conversions']
         );
@@ -45,6 +47,11 @@ class YandexMetrikaSearchEnginesStats
     public function getMonth(): DateTimeImmutable
     {
         return $this->month;
+    }
+
+    public function getGrain(): string
+    {
+        return $this->grain;
     }
 
     public function getVisits(): int

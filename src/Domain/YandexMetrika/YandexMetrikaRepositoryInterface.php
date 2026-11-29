@@ -65,19 +65,35 @@ interface YandexMetrikaRepositoryInterface
     public function getSearchEngineGoals(int $projectId, DateTimeRange $period): array;
 
     /**
-     * Обнуляет конверсии «Поисковые системы» в диапазоне дат (колонка month = день).
+     * Обнуляет конверсии «Поисковые системы» в диапазоне дат (только grain=day).
      */
     public function zeroSearchEnginesConversionsInRange(int $projectId, string $dateFrom, string $dateTo): void;
 
     /**
-     * Обнуляет визиты «Поисковые системы» в диапазоне дат (колонка month = день).
+     * Обнуляет визиты «Поисковые системы» в диапазоне дат (только grain=day).
      */
     public function zeroSearchEnginesVisitsInRange(int $projectId, string $dateFrom, string $dateTo): void;
 
     /**
-     * Удаляет строки «Директ, сводка» в диапазоне дат (колонка month = день).
+     * Удаляет строки «Директ, сводка» в диапазоне дат (только grain=day).
      */
     public function deleteGoalDirectSummaryInRange(int $projectId, string $dateFrom, string $dateTo): void;
+
+    /**
+     * Уникальные посетители за точный период (week/month/range).
+     */
+    public function getVisitsPeriodTotal(int $projectId, string $report, string $periodFrom, string $periodTo): ?int;
+
+    /**
+     * Сохраняет итог уникальных посетителей за период.
+     */
+    public function upsertVisitsPeriodTotal(
+        int $projectId,
+        string $report,
+        string $periodFrom,
+        string $periodTo,
+        int $value
+    ): void;
 
     /**
      * Сохраняет конверсии из отчёта «Поисковые системы», не затирая визиты.

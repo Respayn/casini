@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Services;
 
+use App\Models\Agency;
 use App\Repositories\AgencyReportViewSettingsRepository;
 use App\Services\AgencyReportViewSettingsService;
 use App\Support\SharedProductFilters;
@@ -35,34 +36,44 @@ class AgencyReportViewSettingsServiceTest extends TestCase
 
     public function test_save_and_get_merge_partial_fields(): void
     {
+        if (! Schema::hasTable('agencies')) {
+            $this->markTestSkipped('Нет таблицы agencies');
+        }
+
+        $agencyId = Agency::factory()->create()->id;
         $repository = new AgencyReportViewSettingsRepository;
         $service = new AgencyReportViewSettingsService($repository);
 
-        $service->save(grouping: 'clients', roundKopecks: false, agencyId: 1);
+        $service->save(grouping: 'clients', roundKopecks: false, agencyId: $agencyId);
 
         $this->assertSame(
             ['grouping' => 'clients', 'round_kopecks' => false],
-            $repository->get(1),
+            $repository->get($agencyId),
         );
 
-        $service->save(grouping: 'project_type', agencyId: 1);
+        $service->save(grouping: 'project_type', agencyId: $agencyId);
 
         $this->assertSame(
             ['grouping' => 'project_type', 'round_kopecks' => false],
-            $repository->get(1),
+            $repository->get($agencyId),
         );
     }
 
     public function test_sync_session_from_agency_overwrites_session(): void
     {
+        if (! Schema::hasTable('agencies')) {
+            $this->markTestSkipped('Нет таблицы agencies');
+        }
+
+        $agencyId = Agency::factory()->create()->id;
         $repository = new AgencyReportViewSettingsRepository;
         $service = new AgencyReportViewSettingsService($repository);
 
         SharedProductFilters::rememberGrouping('none');
         SharedProductFilters::rememberRoundKopecks(true);
 
-        $service->save(grouping: 'clients', roundKopecks: false, agencyId: 7);
-        $service->syncSessionFromAgency(7);
+        $service->save(grouping: 'clients', roundKopecks: false, agencyId: $agencyId);
+        $service->syncSessionFromAgency($agencyId);
 
         $this->assertSame('clients', SharedProductFilters::resolveGrouping('none'));
         $this->assertFalse(SharedProductFilters::roundKopecks());
