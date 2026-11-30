@@ -7,14 +7,20 @@ use App\Data\Payment\InvoiceData;
 use App\Data\Payment\PaymentData;
 use App\Enums\AdvertisingSystem;
 use App\Enums\FeeType;
+use App\Enums\IntegrationCategory;
 use App\Enums\PaymentSource;
 use App\Enums\PermissionGroup;
+use App\Events\Notifications\FundsIncomeUnprocessed;
 use App\Models\Client;
+use App\Models\Integration;
 use App\Models\Payment;
 use App\Models\PaymentOperation;
+use App\Models\Project;
 use App\Models\User;
 use App\Services\PaymentService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Validation\ValidationException;
 use Spatie\Permission\Models\Permission;
 use Tests\TestCase;
@@ -492,6 +498,86 @@ class PaymentServiceDrsTest extends TestCase
         $this->assertSame(20600.0, $operation->bank_received_amount);
         $this->assertSame(20300.0, $operation->cabinet_top_up_amount);
         $this->assertSame(19708.74, $operation->ad_cabinet_amount);
+    }
+
+    public function test_swapped_client_id_hides_projects_and_debts(): void
+    {
+        $owner = User::factory()->create();
+        $stranger = User::factory()->create();
+        $service = app(PaymentService::class);
+        $client = Client::query()->create(['name' => 'Чужой клиент для чтения ДРС', 'manager_id' => $owner->id]);
+        Project::factory()->create([
+            'client_id' => $client->id,
+            'name' => 'Секретный проект ДРС',
+            'is_active' => true,
+        ]);
+
+        $credit = $service->newCreditForm();
+        $credit->clientId = $client->id;
+        $credit->creditAmount = 10300;
+        $credit->advertisingSystem = AdvertisingSystem::Yandex->value;
+        $service->createCredit($owner, $credit, self::CAN_ALL);
+
+        $this->assertSame(-10300.0, $service->getClientCreditDebt($client->id));
+        $this->assertSame(300.0, $service->getClientFeeDebt($client->id));
+        $this->assertFalse($service->userCanAccessClient($stranger, $client->id));
+        $this->assertTrue($service->getClientProjectOptions($stranger, $client->id)->isEmpty());
+        $this->assertTrue($service->getClientProjectOptions($owner, $client->id)->isNotEmpty());
+    }
+
+    public function test_notify_unprocessed_loads_projects_in_one_query(): void
+    {
+        Event::fake([FundsIncomeUnprocessed::class]);
+        $manager = User::factory()->create();
+        $service = app(PaymentService::class);
+        $integration = Integration::query()->firstOrCreate(
+            ['code' => PaymentService::AD_BUDGET_FLOW_INTEGRATION],
+            [
+                'name' => '1С движение рекламных средств',
+                'category' => IntegrationCategory::MONEY,
+            ]
+        );
+        $receivedDate = now()->subWeekdays(PaymentService::UNPROCESSED_WORKING_DAYS + 1)->toDateString();
+
+        for ($i = 0; $i < 3; $i++) {
+            $client = Client::query()->create([
+                'name' => 'Необработанный ДРС '.$i.' '.uniqid(),
+                'manager_id' => $manager->id,
+            ]);
+            $project = Project::factory()->create([
+                'client_id' => $client->id,
+                'is_active' => true,
+                'name' => 'Проект уведомления '.$i,
+            ]);
+            $project->integrations()->attach($integration->id, ['is_enabled' => true]);
+
+            $payment = Payment::query()->create([
+                'number' => 'TEST-UNPROC-'.$i.'-'.uniqid(),
+                'source' => PaymentSource::FROM_1C,
+                'received_date' => $receivedDate,
+                'client_id' => $client->id,
+            ]);
+            PaymentOperation::query()->create([
+                'payment_id' => $payment->id,
+                'order' => 1,
+                'bank_received_amount' => 1000,
+                'cabinet_top_up_amount' => 1000,
+                'ad_cabinet_amount' => 1000,
+                'manager_id' => $manager->id,
+                'payment_details' => 'Оплата',
+            ]);
+        }
+
+        $projectQueries = 0;
+        DB::listen(function ($query) use (&$projectQueries): void {
+            if (preg_match('/\bfrom [`"]?projects[`"]?/i', $query->sql) === 1) {
+                $projectQueries++;
+            }
+        });
+
+        $this->assertSame(3, $service->notifyUnprocessed(now()));
+        $this->assertSame(1, $projectQueries);
+        Event::assertDispatchedTimes(FundsIncomeUnprocessed::class, 3);
     }
 
     public function test_1c_restores_missing_row_but_keeps_user_hidden(): void

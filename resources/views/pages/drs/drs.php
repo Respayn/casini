@@ -72,10 +72,12 @@ class extends Component
 
     public function updatedFormClientId(): void
     {
+        $clientId = $this->accessibleClientId();
+        $this->form->clientId = $clientId;
         $this->form->projectId = null;
-        $this->form->managerId = $this->form->clientId === null
+        $this->form->managerId = $clientId === null
             ? null
-            : $this->paymentService->getClientManagerId($this->form->clientId);
+            : $this->paymentService->getClientManagerId($clientId);
         $this->syncClientFee();
         $this->form->includeFeeDebt = false;
         $this->form->includedFeeDebt = 0;
@@ -96,10 +98,24 @@ class extends Component
     private function syncClientFee(): void
     {
         $this->form->feeIncluded = $this->paymentService->isFeeIncluded(
-            $this->form->clientId,
+            $this->accessibleClientId(),
             $this->form->operationDate,
             $this->form->advertisingSystem
         );
+    }
+
+    /**
+     * Публичный form->clientId с экрана: чужой id не читаем (проекты, долги, менеджер).
+     */
+    private function accessibleClientId(): ?int
+    {
+        $clientId = $this->form->clientId;
+
+        if ($clientId === null || ! $this->paymentService->userCanAccessClient(Auth::user(), $clientId)) {
+            return null;
+        }
+
+        return $clientId;
     }
 
     public function updatedFormProjectId(): void
@@ -219,12 +235,14 @@ class extends Component
     #[Computed]
     public function projectOptions(): Collection
     {
-        if ($this->form->clientId === null) {
+        $clientId = $this->accessibleClientId();
+
+        if ($clientId === null) {
             return collect();
         }
 
         return collect([['id' => 0, 'name' => 'Без клиенто-проекта']])
-            ->merge($this->paymentService->getClientProjectOptions($this->form->clientId));
+            ->merge($this->paymentService->getClientProjectOptions(Auth::user(), $clientId));
     }
 
     #[Computed]
@@ -247,17 +265,21 @@ class extends Component
     #[Computed]
     public function creditDebt(): float
     {
-        return $this->form->clientId === null ? 0.0 : $this->paymentService->getClientCreditDebt($this->form->clientId);
+        $clientId = $this->accessibleClientId();
+
+        return $clientId === null ? 0.0 : $this->paymentService->getClientCreditDebt($clientId);
     }
 
     #[Computed]
     public function feeDebt(): float
     {
-        if ($this->form->clientId === null) {
+        $clientId = $this->accessibleClientId();
+
+        if ($clientId === null) {
             return 0.0;
         }
 
-        return $this->paymentService->getClientFeeDebt($this->form->clientId, $this->form->id);
+        return $this->paymentService->getClientFeeDebt($clientId, $this->form->id);
     }
 
     /**
@@ -267,11 +289,13 @@ class extends Component
     #[Computed]
     public function feeDebtTotal(): float
     {
-        if ($this->form->clientId === null) {
+        $clientId = $this->accessibleClientId();
+
+        if ($clientId === null) {
             return 0.0;
         }
 
-        return round($this->paymentService->getClientFeeDebt($this->form->clientId) + $this->form->includedFeeDebt, 2);
+        return round($this->paymentService->getClientFeeDebt($clientId) + $this->form->includedFeeDebt, 2);
     }
 
     /**

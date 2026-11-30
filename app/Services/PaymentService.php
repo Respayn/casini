@@ -19,6 +19,7 @@ use App\Models\PaymentOperation;
 use App\Models\Project;
 use App\Models\User;
 use App\Repositories\AgencyRepository;
+use App\Repositories\ClientRepository;
 use App\Repositories\Interfaces\PaymentRepositoryInterface;
 use App\Support\ClientsAndProjectsPermissions;
 use Carbon\Carbon;
@@ -40,6 +41,7 @@ class PaymentService
 
     public function __construct(
         private PaymentRepositoryInterface $paymentRepo,
+        private ClientRepository $clientRepo,
         private ConnectionInterface $db,
         private AgencyRepository $agencyRepository
     ) {}
@@ -133,7 +135,15 @@ class PaymentService
      */
     public function getClientManagerId(int $clientId): ?int
     {
-        return $this->paymentRepo->findClient($clientId)?->manager_id;
+        return $this->clientRepo->findModel($clientId)?->manager_id;
+    }
+
+    /**
+     * Тот же список, что getClientOptions: чужой clientId не раскрывает менеджера, проекты и долги.
+     */
+    public function userCanAccessClient(User $user, int $clientId): bool
+    {
+        return $this->clientRepo->isClientVisibleFor($clientId, $this->visibleForUserId($user));
     }
 
     /**
@@ -145,7 +155,7 @@ class PaymentService
             return false;
         }
 
-        $client = $clientId === null ? null : $this->paymentRepo->findClient($clientId);
+        $client = $clientId === null ? null : $this->clientRepo->findModel($clientId);
 
         return $client === null || $this->clientFeeType($client, $operationDate) === FeeType::THREE_PERCENT;
     }
@@ -364,7 +374,7 @@ class PaymentService
      */
     public function getClientOptions(User $user): Collection
     {
-        return $this->paymentRepo->getVisibleClients($this->visibleForUserId($user))
+        return $this->clientRepo->getVisibleClients($this->visibleForUserId($user))
             ->map(fn (Client $client) => ['id' => $client->id, 'name' => $client->name])
             ->values();
     }
@@ -372,9 +382,13 @@ class PaymentService
     /**
      * @return Collection<int, array{id: int, name: string}>
      */
-    public function getClientProjectOptions(int $clientId): Collection
+    public function getClientProjectOptions(User $user, int $clientId): Collection
     {
-        return $this->paymentRepo->getClientProjects($clientId)
+        if (! $this->userCanAccessClient($user, $clientId)) {
+            return collect();
+        }
+
+        return $this->clientRepo->getClientProjects($clientId)
             ->map(fn (Project $project) => ['id' => $project->id, 'name' => $project->name])
             ->values();
     }
@@ -402,18 +416,23 @@ class PaymentService
     public function notifyUnprocessed(?CarbonInterface $today = null): int
     {
         $receivedBefore = ($today ?? today())->copy()->subWeekdays(self::UNPROCESSED_WORKING_DAYS);
+        $operations = $this->paymentRepo->getUnprocessedOperations($receivedBefore);
+        $projectsByClientId = $this->clientRepo->getActiveProjectsWithIntegrationForClients(
+            $operations->map(fn (PaymentOperation $operation) => $operation->payment->client_id)->unique()->values()->all(),
+            self::AD_BUDGET_FLOW_INTEGRATION
+        );
         $count = 0;
 
-        foreach ($this->paymentRepo->getUnprocessedOperations($receivedBefore) as $operation) {
+        foreach ($operations as $operation) {
             $client = $operation->payment->client;
             $userId = $operation->manager_id ?? $client->manager_id;
-            $project = $this->notificationProject($client);
+            $project = $projectsByClientId->get($client->id);
 
             if ($userId !== null && $project !== null) {
                 event(new FundsIncomeUnprocessed(
                     userId: $userId,
-                    projectId: $project['id'],
-                    projectName: $project['name'],
+                    projectId: $project->id,
+                    projectName: $project->name,
                     clientId: $client->id,
                     clientName: $client->name,
                     amount: $operation->bank_received_amount,
@@ -522,7 +541,7 @@ class PaymentService
      */
     private function notificationProject(Client $client): ?array
     {
-        $project = $this->paymentRepo->findClientProjectWithIntegration($client->id, self::AD_BUDGET_FLOW_INTEGRATION);
+        $project = $this->clientRepo->findClientProjectWithIntegration($client->id, self::AD_BUDGET_FLOW_INTEGRATION);
 
         return $project === null ? null : ['id' => $project->id, 'name' => $project->name];
     }
@@ -566,9 +585,7 @@ class PaymentService
 
     private function ensureClientVisible(User $user, int $clientId): void
     {
-        $visible = $this->paymentRepo->getVisibleClients($this->visibleForUserId($user));
-
-        if (! $visible->contains('id', $clientId)) {
+        if (! $this->userCanAccessClient($user, $clientId)) {
             throw ValidationException::withMessages(['form.clientId' => 'Клиент недоступен']);
         }
     }
@@ -689,7 +706,7 @@ class PaymentService
 
     private function projectBelongsToClient(int $projectId, int $clientId): bool
     {
-        return $this->paymentRepo->getClientProjects($clientId)->contains('id', $projectId);
+        return $this->clientRepo->getClientProjects($clientId)->contains('id', $projectId);
     }
 
     private function moneyAttributes(DrsOperationFormData $form, float $feeDebt): array

@@ -3,10 +3,8 @@
 namespace App\Repositories;
 
 use App\Enums\PaymentSource;
-use App\Models\Client;
 use App\Models\Payment;
 use App\Models\PaymentOperation;
-use App\Models\Project;
 use App\Repositories\Interfaces\PaymentRepositoryInterface;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
@@ -16,6 +14,10 @@ use Spatie\LaravelData\DataCollection;
 
 class PaymentRepository implements PaymentRepositoryInterface
 {
+    public function __construct(
+        private ClientRepository $clientRepository
+    ) {}
+
     public function upsertPayment(string $paymentNumber, \DateTimeInterface $paymentDate, int $clientId): Payment
     {
         $payment = $this->findByNumber($paymentNumber, $paymentDate)
@@ -105,7 +107,10 @@ class PaymentRepository implements PaymentRepositoryInterface
                 $query->whereBetween('received_date', [$from->toDateString(), $to->toDateString()]);
 
                 if ($visibleForUserId !== null) {
-                    $query->whereHas('client', fn (Builder $client) => $this->whereClientVisibleFor($client, $visibleForUserId));
+                    $query->whereHas(
+                        'client',
+                        fn (Builder $client) => $this->clientRepository->applyVisibleFor($client, $visibleForUserId)
+                    );
                 }
 
                 if ($projectId !== null) {
@@ -130,7 +135,7 @@ class PaymentRepository implements PaymentRepositoryInterface
             ->with(['payment.client', 'statusChangedBy', 'invoiceChangedBy', 'feeSettledIn.payment'])
             ->when($visibleForUserId !== null, fn (Builder $query) => $query->whereHas(
                 'payment.client',
-                fn (Builder $client) => $this->whereClientVisibleFor($client, $visibleForUserId)
+                fn (Builder $client) => $this->clientRepository->applyVisibleFor($client, $visibleForUserId)
             ))
             ->find($operationId);
     }
@@ -196,7 +201,7 @@ class PaymentRepository implements PaymentRepositoryInterface
     public function getUnprocessedOperations(CarbonInterface $receivedBefore): Collection
     {
         return PaymentOperation::query()
-            ->with(['payment.client.projects', 'manager'])
+            ->with(['payment.client', 'manager'])
             ->whereNull('opened_at')
             ->whereNull('unprocessed_notified_at')
             ->where('is_sent_to_cabinet', false)
@@ -216,39 +221,6 @@ class PaymentRepository implements PaymentRepositoryInterface
         $payment->update($attributes);
     }
 
-    public function findClient(int $clientId): ?Client
-    {
-        return Client::query()->find($clientId);
-    }
-
-    public function getClientProjects(int $clientId): Collection
-    {
-        return Project::query()
-            ->where('client_id', $clientId)
-            ->orderBy('name')
-            ->get();
-    }
-
-    public function findClientProjectWithIntegration(int $clientId, string $integrationCode): ?Project
-    {
-        return Project::query()
-            ->where('client_id', $clientId)
-            ->where('is_active', true)
-            ->whereHas('integrations', fn (Builder $query) => $query
-                ->where('code', $integrationCode)
-                ->where('integration_project.is_enabled', true))
-            ->orderBy('id')
-            ->first();
-    }
-
-    public function getVisibleClients(?int $visibleForUserId): Collection
-    {
-        return Client::query()
-            ->when($visibleForUserId !== null, fn (Builder $query) => $this->whereClientVisibleFor($query, $visibleForUserId))
-            ->orderBy('name')
-            ->get();
-    }
-
     public function getLastImportAt(): ?CarbonInterface
     {
         $value = Payment::withTrashed()->where('source', PaymentSource::FROM_1C)->max('updated_at');
@@ -263,16 +235,5 @@ class PaymentRepository implements PaymentRepositoryInterface
             ->pluck('number');
 
         return (int) $numbers->map(fn (string $number) => (int) $number)->max() + 1;
-    }
-
-    /**
-     * Свои клиенты: менеджер клиента или специалист его проекта. Клиент без менеджера (неузнанный ИНН) виден всем.
-     */
-    private function whereClientVisibleFor(Builder $client, int $userId): void
-    {
-        $client->where(fn (Builder $query) => $query
-            ->whereNull('manager_id')
-            ->orWhere('manager_id', $userId)
-            ->orWhereHas('projects', fn (Builder $project) => $project->where('specialist_id', $userId)));
     }
 }

@@ -2,10 +2,8 @@
 
 namespace App\Repositories\Interfaces;
 
-use App\Models\Client;
 use App\Models\Payment;
 use App\Models\PaymentOperation;
-use App\Models\Project;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
 use Spatie\LaravelData\DataCollection;
@@ -63,21 +61,6 @@ interface PaymentRepositoryInterface
     public function getPaymentOperations(Payment $payment): Collection;
 
     public function updateManualPayment(Payment $payment, array $attributes): void;
-
-    public function findClient(int $clientId): ?Client;
-
-    /**
-     * @return Collection<int, Project>
-     */
-    public function getClientProjects(int $clientId): Collection;
-
-    public function findClientProjectWithIntegration(int $clientId, string $integrationCode): ?Project;
-
-    /**
-     * @param  int|null  $visibleForUserId  null - все клиенты агентства
-     * @return Collection<int, Client>
-     */
-    public function getVisibleClients(?int $visibleForUserId): Collection;
 
     public function getLastImportAt(): ?CarbonInterface;
 }
