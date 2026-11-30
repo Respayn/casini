@@ -24,7 +24,7 @@ SHORT="${COMMIT:0:7}"
 echo "tested commit=${COMMIT}"
 echo "PROD_APP_DIR=${PROD_APP_DIR}"
 
-echo "==> Проверка PHP CLI на проде (нужен >= 8.2)"
+echo "==> Проверка PHP CLI на проде (нужен 8.2+)"
 ssh "${PROD_HOST}" bash -s -- "${PROD_PHP}" <<'REMOTE'
 set -euo pipefail
 PROD_PHP="$1"
@@ -32,7 +32,7 @@ if [[ ! -x "${PROD_PHP}" ]]; then
   echo "ERROR: нет ${PROD_PHP}" >&2
   exit 2
 fi
-"${PROD_PHP}" -r 'echo "php=".PHP_VERSION, PHP_EOL; if (version_compare(PHP_VERSION, "8.2.0", "<")) { fwrite(STDERR, "ERROR: нужен PHP >= 8.2\n"); exit 2; }'
+"${PROD_PHP}" -r 'echo "php=".PHP_VERSION."\n"; exit(version_compare(PHP_VERSION, "8.2.0", "<") ? 2 : 0);'
 REMOTE
 
 echo "==> Локально: fetch commit + build"
@@ -69,7 +69,13 @@ git clean -fd \
   -e public/build \
   -e public/fonts
 
-COMPOSER_ALLOW_SUPERUSER=1 "${PROD_PHP}" "$(command -v composer)" install --no-dev --optimize-autoloader --no-interaction
+# CLI на NetAngels часто без curl/iconv; веб-PHP их имеет. Ставим vendor без platform-check.
+COMPOSER_ALLOW_SUPERUSER=1 "${PROD_PHP}" "$(command -v composer)" install \
+  --no-dev \
+  --optimize-autoloader \
+  --no-interaction \
+  --ignore-platform-req=ext-curl \
+  --ignore-platform-req=ext-iconv
 
 mkdir -p storage/app
 printf '%s\n' "${COMMIT}" > storage/app/deploy-commit.txt
