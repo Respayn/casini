@@ -26,7 +26,7 @@ yarn-error.log
 /.cursor/rules/casini-project-workflow.mdc
 /.cursor/rules/staging-deploy.mdc
 /.cursor/rules/integration-data-sync.mdc
-/.cursor/rules/pr-stands-release.mdc
+# pr-stands-release.mdc коммитим: общее правило стендов для агентов и подрядчика
 
 # Локальные скрипты точечного деплоя на staging (не в remote)
 /scripts/staging-deploy-files.sh
