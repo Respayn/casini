@@ -13,6 +13,7 @@ PROD_APP_DIR="${PROD_APP_DIR:-/home/c3718/casini.ru/www}"
 PROD_WEB_USER="${PROD_WEB_USER:-c3718}"
 # CLI по умолчанию на VDS = 8.0; для artisan/composer нужен 8.2+
 PROD_PHP="${PROD_PHP:-/usr/bin/php8.3}"
+PROD_PHP_INI="${PROD_PHP_INI:-/home/c3718/etc/php/php.ini}"
 
 echo "==> Читаем коммит с test.casini.ru"
 COMMIT="$(ssh "${STAGING_HOST}" "tr -d '[:space:]' < ${STAGING_APP_DIR}/storage/app/deploy-commit.txt")"
@@ -25,14 +26,19 @@ echo "tested commit=${COMMIT}"
 echo "PROD_APP_DIR=${PROD_APP_DIR}"
 
 echo "==> Проверка PHP CLI на проде (нужен 8.2+)"
-ssh "${PROD_HOST}" bash -s -- "${PROD_PHP}" <<'REMOTE'
+ssh "${PROD_HOST}" bash -s -- "${PROD_PHP}" "${PROD_PHP_INI}" <<'REMOTE'
 set -euo pipefail
 PROD_PHP="$1"
+PROD_PHP_INI="$2"
 if [[ ! -x "${PROD_PHP}" ]]; then
   echo "ERROR: нет ${PROD_PHP}" >&2
   exit 2
 fi
-"${PROD_PHP}" -r 'echo "php=".PHP_VERSION."\n"; exit(version_compare(PHP_VERSION, "8.2.0", "<") ? 2 : 0);'
+if [[ ! -f "${PROD_PHP_INI}" ]]; then
+  echo "ERROR: нет ${PROD_PHP_INI}" >&2
+  exit 2
+fi
+"${PROD_PHP}" -c "${PROD_PHP_INI}" -r 'echo "php=".PHP_VERSION."\n"; exit(version_compare(PHP_VERSION, "8.2.0", "<") ? 2 : 0);'
 REMOTE
 
 echo "==> Локально: fetch commit + build"
@@ -47,12 +53,14 @@ CURRENT_BRANCH="$(git -C "${ROOT_DIR}" rev-parse --abbrev-ref HEAD)"
 )
 
 echo "==> На проде: checkout ${SHORT}"
-ssh "${PROD_HOST}" bash -s -- "${PROD_APP_DIR}" "${COMMIT}" "${PROD_WEB_USER}" "${PROD_PHP}" <<'REMOTE'
+ssh "${PROD_HOST}" bash -s -- "${PROD_APP_DIR}" "${COMMIT}" "${PROD_WEB_USER}" "${PROD_PHP}" "${PROD_PHP_INI}" <<'REMOTE'
 set -euo pipefail
 APP_DIR="$1"
 COMMIT="$2"
 WEB_USER="$3"
 PROD_PHP="$4"
+PROD_PHP_INI="$5"
+PHP=("${PROD_PHP}" -c "${PROD_PHP_INI}")
 
 git config --global --add safe.directory "${APP_DIR}" || true
 cd "${APP_DIR}"
@@ -69,20 +77,16 @@ git clean -fd \
   -e public/build \
   -e public/fonts
 
-# CLI на NetAngels часто без curl/iconv; веб-PHP их имеет. Ставим vendor без platform-check.
-COMPOSER_ALLOW_SUPERUSER=1 "${PROD_PHP}" "$(command -v composer)" install \
+COMPOSER_ALLOW_SUPERUSER=1 "${PHP[@]}" "$(command -v composer)" install \
   --no-dev \
   --optimize-autoloader \
-  --no-interaction \
-  --ignore-platform-req=ext-curl \
-  --ignore-platform-req=ext-iconv
+  --no-interaction
 
 mkdir -p storage/app
 printf '%s\n' "${COMMIT}" > storage/app/deploy-commit.txt
 
-# Миграции от владельца сайта
-sudo -u "${WEB_USER}" "${PROD_PHP}" artisan migrate --force
-sudo -u "${WEB_USER}" "${PROD_PHP}" artisan optimize:clear || true
+sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force
+sudo -u "${WEB_USER}" "${PHP[@]}" artisan optimize:clear || true
 
 chown -R "${WEB_USER}:${WEB_USER}" storage bootstrap/cache
 find storage bootstrap/cache -type d -exec chmod 775 {} \;
