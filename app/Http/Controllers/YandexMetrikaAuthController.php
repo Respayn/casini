@@ -6,6 +6,7 @@ use App\Data\Integrations\IntegrationData;
 use App\Data\ProjectForm\ProjectIntegrationData;
 use App\Services\IntegrationService;
 use App\Services\YandexMetrikaAuthService;
+use App\Support\OAuth\PrStandOAuthBridge;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
@@ -13,11 +14,13 @@ use Illuminate\Support\Facades\Crypt;
 class YandexMetrikaAuthController extends Controller
 {
     private ?string $clientId;
+
     private ?string $redirectUri;
 
     public function __construct(
         private YandexMetrikaAuthService $authService,
         private IntegrationService $integrationService,
+        private PrStandOAuthBridge $oauthBridge,
     ) {
         $this->clientId = config('services.yandex_metrika.client_id');
         $this->redirectUri = config('services.yandex_metrika.redirect_uri');
@@ -45,7 +48,12 @@ class YandexMetrikaAuthController extends Controller
             'popup' => $request->boolean('popup'),
         ]);
         $encryptedState = Crypt::encryptString($stateData);
-        $state = base64_encode($encryptedState);
+        $innerState = base64_encode($encryptedState);
+        $state = $this->oauthBridge->encodeStateForRequest(
+            $request,
+            $innerState,
+            '/yandex-metrika/callback'
+        );
 
         $scopes = [
             'login:info',
@@ -71,6 +79,17 @@ class YandexMetrikaAuthController extends Controller
 
         if (! $stateParam) {
             return redirect()->route('login')->with('error', 'Отсутствует параметр состояния.');
+        }
+
+        if ($this->oauthBridge->shouldRelayToStand($request, $stateParam)) {
+            $envelope = $this->oauthBridge->unwrapIfBridge($stateParam);
+            $code = (string) $request->input('code');
+
+            if ($envelope === null || $code === '') {
+                return redirect()->route('login')->with('error', 'Некорректный параметр состояния.');
+            }
+
+            return redirect()->away($this->oauthBridge->standCallbackUrl($envelope, $code));
         }
 
         $encryptedState = base64_decode($stateParam);
@@ -149,7 +168,7 @@ class YandexMetrikaAuthController extends Controller
             ]);
         }
 
-        $selectedIntegration = new ProjectIntegrationData();
+        $selectedIntegration = new ProjectIntegrationData;
         $selectedIntegration->integration = IntegrationData::from($integration);
         $selectedIntegration->isEnabled = true;
         $selectedIntegration->settings = $settingsArray;

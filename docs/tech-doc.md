@@ -1004,3 +1004,27 @@ sudo -u www-data php artisan integrations:backfill \
 ```
 
 Alias: `integrations:backfill-direct-spend` (только Direct).
+
+## Стенды PR и выпуск (test → prod)
+
+### Роли адресов
+
+| Адрес | Роль |
+|---|---|
+| `prN.test.casini.ru` | Стенд одного PR (`/var/www/casini-pr-N`, БД `casini_pr_N`) |
+| `test.casini.ru` | Только чистый `master` перед продом (`/var/www/casini`) |
+| `casini.ru` | Прод: тот же коммит, что проверен на test |
+
+DNS: одна A-запись `*.test.casini.ru` → `193.107.239.233` (в панели регистратора). Без неё `prN` не откроется.
+
+На `/var/www/casini` **запрещён** точечный накат файлов из feature-веток. Проверка ветки - только через `scripts/pr-stand.sh`.
+
+Версия в UI: `storage/app/deploy-commit.txt` → компонент `x-layout.deploy-commit` (серый SHA справа внизу).
+
+### Дверь OAuth для стендов (Директ / Метрика)
+
+Яндекс принимает только `YANDEX_*_REDIRECT_URI` с test.casini.ru. Стенд оборачивает `state` подписью `OAUTH_BRIDGE_SECRET`; callback на test пересылает `code` на `prN` без обмена токенов. Обмен кода на ключи делает стенд, передавая redirect_uri test. Callback-маршруты публичные (без `auth`), чтобы дверь работала без сессии теста.
+
+Переменная: `OAUTH_BRIDGE_SECRET` (только test + стенды, не прод). Значение одно и то же; в git/чат не писать.
+
+Скрипты: `scripts/pr-stand.sh`, `scripts/backup-staging-workdir.sh`, `scripts/deploy-master-to-test.sh`, `scripts/deploy-tested-commit-to-prod.sh`.

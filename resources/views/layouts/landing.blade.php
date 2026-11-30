@@ -24,6 +24,7 @@
     {{ $slot }}
 
     @livewireScriptConfig
+    <x-layout.deploy-commit />
 </body>
 
 </html>
