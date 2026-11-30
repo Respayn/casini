@@ -8,7 +8,11 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 STAGING_HOST="${STAGING_HOST:-root@193.107.239.233}"
 PROD_HOST="${PROD_HOST:-root@91.226.83.185}"
 STAGING_APP_DIR="${STAGING_APP_DIR:-/var/www/casini}"
-PROD_APP_DIR="${PROD_APP_DIR:-}"
+# NetAngels VDS: сайт в /home/c3718/casini.ru/www (не /var/www/casini)
+PROD_APP_DIR="${PROD_APP_DIR:-/home/c3718/casini.ru/www}"
+PROD_WEB_USER="${PROD_WEB_USER:-c3718}"
+# CLI по умолчанию на VDS = 8.0; для artisan/composer нужен 8.2+
+PROD_PHP="${PROD_PHP:-/usr/bin/php8.3}"
 
 echo "==> Читаем коммит с test.casini.ru"
 COMMIT="$(ssh "${STAGING_HOST}" "tr -d '[:space:]' < ${STAGING_APP_DIR}/storage/app/deploy-commit.txt")"
@@ -18,27 +22,23 @@ if [[ ! "${COMMIT}" =~ ^[0-9a-f]{7,40}$ ]]; then
 fi
 SHORT="${COMMIT:0:7}"
 echo "tested commit=${COMMIT}"
-
-echo "==> Определяем каталог приложения на проде"
-if [[ -z "${PROD_APP_DIR}" ]]; then
-  PROD_APP_DIR="$(ssh "${PROD_HOST}" bash -s <<'REMOTE'
-set -euo pipefail
-if [[ -d /var/www/casini/.git ]]; then
-  echo /var/www/casini
-elif [[ -f /etc/nginx/sites-enabled/casini ]]; then
-  root="$(awk '/root /{print $2}' /etc/nginx/sites-enabled/casini | head -1 | tr -d ';')"
-  dirname "$(dirname "${root}")"
-else
-  echo /var/www/casini
-fi
-REMOTE
-)"
-fi
 echo "PROD_APP_DIR=${PROD_APP_DIR}"
+
+echo "==> Проверка PHP CLI на проде (нужен >= 8.2)"
+ssh "${PROD_HOST}" bash -s -- "${PROD_PHP}" <<'REMOTE'
+set -euo pipefail
+PROD_PHP="$1"
+if [[ ! -x "${PROD_PHP}" ]]; then
+  echo "ERROR: нет ${PROD_PHP}" >&2
+  exit 2
+fi
+"${PROD_PHP}" -r 'echo "php=".PHP_VERSION, PHP_EOL; if (version_compare(PHP_VERSION, "8.2.0", "<")) { fwrite(STDERR, "ERROR: нужен PHP >= 8.2\n"); exit 2; }'
+REMOTE
 
 echo "==> Локально: fetch commit + build"
 git -C "${ROOT_DIR}" fetch origin
 git -C "${ROOT_DIR}" cat-file -e "${COMMIT}^{commit}"
+CURRENT_BRANCH="$(git -C "${ROOT_DIR}" rev-parse --abbrev-ref HEAD)"
 (
   cd "${ROOT_DIR}"
   git checkout "${COMMIT}"
@@ -47,34 +47,51 @@ git -C "${ROOT_DIR}" cat-file -e "${COMMIT}^{commit}"
 )
 
 echo "==> На проде: checkout ${SHORT}"
-ssh "${PROD_HOST}" bash -s -- "${PROD_APP_DIR}" "${COMMIT}" <<'REMOTE'
+ssh "${PROD_HOST}" bash -s -- "${PROD_APP_DIR}" "${COMMIT}" "${PROD_WEB_USER}" "${PROD_PHP}" <<'REMOTE'
 set -euo pipefail
 APP_DIR="$1"
 COMMIT="$2"
+WEB_USER="$3"
+PROD_PHP="$4"
+
+git config --global --add safe.directory "${APP_DIR}" || true
 cd "${APP_DIR}"
-git fetch origin
+
+# Тянем конкретный коммит (на VDS fetch может быть узким)
+git fetch origin "${COMMIT}"
 git reset --hard "${COMMIT}"
 git clean -fd \
   -e .env \
-  -e .env.* \
+  -e .env.bak-mail-20260716132103 \
   -e storage \
   -e vendor \
   -e node_modules \
-  -e public/build
-composer install --no-dev --optimize-autoloader --no-interaction
-sudo -u www-data php artisan migrate --force
+  -e public/build \
+  -e public/fonts
+
+COMPOSER_ALLOW_SUPERUSER=1 "${PROD_PHP}" "$(command -v composer)" install --no-dev --optimize-autoloader --no-interaction
+
 mkdir -p storage/app
 printf '%s\n' "${COMMIT}" > storage/app/deploy-commit.txt
+
+# Миграции от владельца сайта
+sudo -u "${WEB_USER}" "${PROD_PHP}" artisan migrate --force
+sudo -u "${WEB_USER}" "${PROD_PHP}" artisan optimize:clear || true
+
+chown -R "${WEB_USER}:${WEB_USER}" storage bootstrap/cache
+find storage bootstrap/cache -type d -exec chmod 775 {} \;
+find storage bootstrap/cache -type f -exec chmod 664 {} \;
 REMOTE
 
 echo "==> Выкладка public/build на прод"
 rsync -az --delete "${ROOT_DIR}/public/build/" "${PROD_HOST}:${PROD_APP_DIR}/public/build/"
-
-scp -q "${ROOT_DIR}/scripts/staging-fix-permissions.sh" "${PROD_HOST}:${PROD_APP_DIR}/scripts/" || true
-ssh "${PROD_HOST}" "cd ${PROD_APP_DIR} && APP_DIR=${PROD_APP_DIR} bash scripts/staging-fix-permissions.sh --clear"
+ssh "${PROD_HOST}" "chown -R ${PROD_WEB_USER}:${PROD_WEB_USER} ${PROD_APP_DIR}/public/build"
 
 echo "==> Smoke login page"
 curl -fsS -o /dev/null -w "login_http=%{http_code}\n" "https://casini.ru/login"
+COMMIT_SHOWN="$(curl -fsS https://casini.ru/login | grep -oE '[0-9a-f]{7}' | tail -1 || true)"
+echo "badge_guess=${COMMIT_SHOWN}"
+
+git -C "${ROOT_DIR}" checkout "${CURRENT_BRANCH}" >/dev/null 2>&1 || true
 
 echo "OK: https://casini.ru на ${SHORT}"
-echo "Вернитесь на рабочую ветку локально при необходимости (git checkout -)."
