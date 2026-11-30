@@ -42,18 +42,19 @@ APP_DIR="$1"
 BRANCH="$2"
 COMMIT="$3"
 cd "${APP_DIR}"
-git fetch origin "${BRANCH}"
+# На staging часто fetch только master (+shallow) — тянем нужную ветку явно
+git fetch origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" "${COMMIT}"
 # Сохраняем .env и storage; чистим tracked + untracked код
 git reset --hard "${COMMIT}"
 git clean -fd \
   -e .env \
-  -e .env.* \
+  -e .env.bak-mail-20260716132103 \
   -e storage \
   -e vendor \
   -e node_modules \
   -e public/build \
   -e .config
-composer install --no-dev --optimize-autoloader --no-interaction
+COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-interaction
 sudo -u www-data php artisan migrate --force
 REMOTE
 
