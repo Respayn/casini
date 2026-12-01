@@ -44,17 +44,16 @@
     }
 @endphp
 
+{{--
+  Livewire 4: wire:model / x-model на корне + x-modelable="selected".
+  Не использовать @entangle и не вырезать wire:model из attributes.
+--}}
 <div
     class="flex w-full flex-col gap-2"
     x-data="{
         open: false,
         options: @js($optionsForJs),
-        {{-- Livewire: entangle. Alpine x-model снаружи: x-modelable="selected". --}}
-        @if ($hasWireModel)
-        selected: @entangle($attributes->wire('model')),
-        @else
         selected: null,
-        @endif
         disabled: {{ $disabled ? 'true' : 'false' }},
         searchable: {{ $searchable ? 'true' : 'false' }},
         searchQuery: '',
@@ -136,7 +135,7 @@
         }
     }"
     x-modelable="selected"
-    {{ $attributes->whereDoesntStartWith('wire:model') }}
+    {{ $attributes }}
 >
     @if ($label)
         <label class="text-primary-text text-sm font-semibold">
