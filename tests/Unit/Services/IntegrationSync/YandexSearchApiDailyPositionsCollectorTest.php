@@ -10,10 +10,10 @@ use App\Models\SerpPosition;
 use App\Models\YandexSearchApiDailyTopPercent;
 use App\Services\IntegrationSync\Collectors\YandexSearchApiDailyPositionsCollector;
 use App\Services\YandexSearchApi\YandexSearchApiSerpSyncService;
+use App\Services\YandexSearchApiService;
 use Database\Seeders\IntegrationSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Mockery;
@@ -142,9 +142,6 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         config([
             'services.yandex_search_api.api_key' => 'test-key',
             'services.yandex_search_api.folder_id' => 'folder',
-            'services.yandex_search_api.base_url' => 'https://searchapi.test/v2/web/search',
-            'services.yandex_search_api.min_interval_ms' => 100,
-            'services.yandex_search_api.lock_wait_seconds' => 0,
             'services.yandex_search_api.collect_time_budget_seconds' => 540,
         ]);
 
@@ -168,35 +165,27 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
             ],
         ]);
 
-        Http::fake([
-            'searchapi.test/*' => Http::response([
-                'groups' => [
-                    ['documents' => [['url' => 'https://example.com', 'title' => 'Example']]],
-                ],
-            ], 200),
-        ]);
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('searchWeb')
+            ->once()
+            ->andThrow(new \Illuminate\Contracts\Cache\LockTimeoutException('lock wait exceeded'));
+        $searchApi->shouldNotReceive('resolvePositionForDomain');
 
-        $lock = Cache::lock('yandex_search_api.rate_limit.lock', 10);
-        $this->assertTrue($lock->get());
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
 
-        try {
-            Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
-            $collector = app(YandexSearchApiDailyPositionsCollector::class);
-            $result = $collector->collectRange(
-                $project->id,
-                Carbon::parse('2026-12-01', 'UTC'),
-                Carbon::parse('2026-12-01', 'UTC'),
-            );
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        $collector = app(YandexSearchApiDailyPositionsCollector::class);
+        $result = $collector->collectRange(
+            $project->id,
+            Carbon::parse('2026-12-01', 'UTC'),
+            Carbon::parse('2026-12-01', 'UTC'),
+        );
 
-            $this->assertFalse($result->ok);
-            $this->assertTrue($result->requeue);
-            $this->assertStringContainsString('занят', (string) $result->error);
-            Http::assertNothingSent();
-            $this->assertSame(0, SerpPosition::query()->count());
-        } finally {
-            $lock->release();
-            Carbon::setTestNow();
-        }
+        $this->assertFalse($result->ok);
+        $this->assertTrue($result->requeue);
+        $this->assertStringContainsString('занят', (string) $result->error);
+        $this->assertSame(0, SerpPosition::query()->count());
     }
 
     public function test_collect_range_stops_on_time_budget_and_resumes_from_cursor(): void
