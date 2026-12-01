@@ -15,6 +15,7 @@ use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
 use App\Services\YandexSearchApi\YandexSearchApiSerpSyncService;
 use App\Services\YandexSearchApiService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -27,6 +28,8 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
     public const INTEGRATION_CODE = 'yandex_search_api';
 
     private const CURSOR_CACHE_PREFIX = 'yandex_search_api.collect_cursor';
+
+    private const DAY_DONE_CACHE_PREFIX = 'yandex_search_api.day_done';
 
     public function __construct(
         private readonly IntegrationProjectCredentials $credentials,
@@ -127,31 +130,30 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
         $yesterdayLocal = $todayLocal->copy()->subDay();
         $maxPhrases = (int) config('services.yandex_search_api.max_phrases_per_run', 200);
         $deadline = $this->resolveDeadline();
+        $dateKeys = [];
 
         try {
             for ($day = $from->copy(); $day->lte($to); $day->addDay()) {
                 $dateKey = $day->toDateString();
+                $dateKeys[] = $dateKey;
                 $canFetchApi = $day->copy()->startOfDay()->gte($yesterdayLocal);
 
-                try {
-                    if ($canFetchApi) {
-                        $this->fetchPositionsForDay(
-                            $projectId,
-                            $taskIds,
-                            $dateKey,
-                            $domain,
-                            $maxPhrases,
-                            $deadline,
-                        );
-                    }
-
-                    $this->upsertDailyAggregate($projectId, $dateKey);
-                } catch (LockTimeoutException|RequestException|YandexSearchApiCollectInterrupted $e) {
-                    $this->upsertDailyAggregate($projectId, $dateKey);
-
-                    throw $e;
+                if ($canFetchApi && ! $this->isDayDone($projectId, $dateKey)) {
+                    $this->fetchPositionsForDay(
+                        $projectId,
+                        $taskIds,
+                        $dateKey,
+                        $domain,
+                        $maxPhrases,
+                        $deadline,
+                    );
+                    $this->markDayDone($projectId, $dateKey);
                 }
+
+                $this->upsertDailyAggregate($projectId, $dateKey);
             }
+
+            $this->forgetDayDoneMarkers($projectId, $dateKeys);
 
             return IntegrationSyncResult::success();
         } catch (LockTimeoutException $e) {
@@ -162,6 +164,16 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
 
             return IntegrationSyncResult::failure(
                 'Yandex Search API временно занят паузой другого съёма',
+                requeue: true,
+            );
+        } catch (ConnectionException $e) {
+            Log::warning('Integration sync: Yandex Search API connection error', [
+                'project_id' => $projectId,
+                'message' => $e->getMessage(),
+            ]);
+
+            return IntegrationSyncResult::failure(
+                'Yandex Search API временно недоступен: '.$e->getMessage(),
                 requeue: true,
             );
         } catch (RequestException $e) {
@@ -253,7 +265,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
             }
 
             try {
-                $results = $this->searchApiService->searchWeb($phrase, $regionId);
+                $results = $this->searchApiService->searchWeb($phrase, $regionId, deadline: $deadline);
                 $position = $this->searchApiService->resolvePositionForDomain($results, $domain);
                 $matchedUrl = null;
 
@@ -279,7 +291,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
 
                 $task->update(['last_check_at' => now()]);
                 $this->writeCursor($projectId, $dateKey, (int) $task->id);
-            } catch (RequestException|LockTimeoutException|YandexSearchApiCollectInterrupted $e) {
+            } catch (RequestException|ConnectionException|LockTimeoutException|YandexSearchApiCollectInterrupted $e) {
                 throw $e;
             } catch (\Throwable $e) {
                 Log::warning('Yandex Search API: phrase fetch failed', [
@@ -304,6 +316,11 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
     private function cursorCacheKey(int $projectId, string $dateKey): string
     {
         return self::CURSOR_CACHE_PREFIX.".{$projectId}.{$dateKey}";
+    }
+
+    private function dayDoneCacheKey(int $projectId, string $dateKey): string
+    {
+        return self::DAY_DONE_CACHE_PREFIX.".{$projectId}.{$dateKey}";
     }
 
     private function readCursor(int $projectId, string $dateKey): ?int
@@ -331,6 +348,30 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
     private function forgetCursor(int $projectId, string $dateKey): void
     {
         Cache::forget($this->cursorCacheKey($projectId, $dateKey));
+    }
+
+    private function isDayDone(int $projectId, string $dateKey): bool
+    {
+        return (bool) Cache::get($this->dayDoneCacheKey($projectId, $dateKey));
+    }
+
+    private function markDayDone(int $projectId, string $dateKey): void
+    {
+        Cache::put(
+            $this->dayDoneCacheKey($projectId, $dateKey),
+            1,
+            now()->addDay(),
+        );
+    }
+
+    /**
+     * @param  list<string>  $dateKeys
+     */
+    private function forgetDayDoneMarkers(int $projectId, array $dateKeys): void
+    {
+        foreach ($dateKeys as $dateKey) {
+            Cache::forget($this->dayDoneCacheKey($projectId, $dateKey));
+        }
     }
 
     private function upsertDailyAggregate(int $projectId, string $dateKey): void

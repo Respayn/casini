@@ -13,6 +13,7 @@ use App\Services\YandexSearchApi\YandexSearchApiSerpSyncService;
 use App\Services\YandexSearchApiService;
 use Database\Seeders\IntegrationSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -262,5 +263,264 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $this->assertSame(4, $callCount);
 
         Carbon::setTestNow();
+    }
+
+    public function test_collect_range_keeps_previous_top_percent_when_lock_busy_after_first_phrase(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.collect_time_budget_seconds' => 540,
+        ]);
+
+        Agency::query()->orderBy('id')->first()
+            ?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один', 'фраза два']],
+                ],
+            ],
+        ]);
+
+        $day = Carbon::parse('2026-12-01', 'UTC');
+        YandexSearchApiDailyTopPercent::upsertDaily($project->id, $day->toDateString(), 40.0, 5);
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('searchWeb')
+            ->once()
+            ->andReturn([
+                ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
+            ]);
+        $searchApi->shouldReceive('resolvePositionForDomain')
+            ->once()
+            ->andReturn(1);
+        $searchApi->shouldReceive('searchWeb')
+            ->once()
+            ->andThrow(new \Illuminate\Contracts\Cache\LockTimeoutException('lock wait exceeded'));
+
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        $collector = app(YandexSearchApiDailyPositionsCollector::class);
+
+        $first = $collector->collectRange($project->id, $day->copy(), $day->copy());
+        $this->assertFalse($first->ok);
+        $this->assertTrue($first->requeue);
+        $this->assertSame(1, SerpPosition::query()->count());
+
+        $rowAfterFail = YandexSearchApiDailyTopPercent::query()
+            ->where('project_id', $project->id)
+            ->whereDate('date', $day->toDateString())
+            ->first();
+        $this->assertNotNull($rowAfterFail);
+        $this->assertSame(40.0, (float) $rowAfterFail->top_10_percent);
+        $this->assertSame(5, (int) $rowAfterFail->phrases_count);
+
+        $searchApiResume = Mockery::mock(YandexSearchApiService::class);
+        $searchApiResume->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApiResume->shouldReceive('searchWeb')
+            ->once()
+            ->andReturn([
+                ['position' => 20, 'url' => 'https://other.ru', 'title' => 'Two'],
+            ]);
+        $searchApiResume->shouldReceive('resolvePositionForDomain')
+            ->once()
+            ->andReturn(20);
+        $this->app->instance(YandexSearchApiService::class, $searchApiResume);
+
+        $second = app(YandexSearchApiDailyPositionsCollector::class)
+            ->collectRange($project->id, $day->copy(), $day->copy());
+        $this->assertTrue($second->ok);
+        $this->assertSame(2, SerpPosition::query()->count());
+
+        $rowAfterOk = YandexSearchApiDailyTopPercent::query()
+            ->where('project_id', $project->id)
+            ->whereDate('date', $day->toDateString())
+            ->first();
+        $this->assertNotNull($rowAfterOk);
+        $this->assertSame(50.0, (float) $rowAfterOk->top_10_percent);
+        $this->assertSame(2, (int) $rowAfterOk->phrases_count);
+    }
+
+    public function test_collect_range_requeues_on_connection_timeout_and_resumes_failed_phrase(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.collect_time_budget_seconds' => 540,
+        ]);
+
+        Agency::query()->orderBy('id')->first()
+            ?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один', 'фраза два']],
+                ],
+            ],
+        ]);
+
+        $day = Carbon::parse('2026-12-01', 'UTC');
+        $phrasesSeen = [];
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('searchWeb')
+            ->once()
+            ->withArgs(function (string $phrase) use (&$phrasesSeen) {
+                $phrasesSeen[] = $phrase;
+
+                return $phrase === 'фраза один';
+            })
+            ->andReturn([
+                ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
+            ]);
+        $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
+        $searchApi->shouldReceive('searchWeb')
+            ->once()
+            ->withArgs(function (string $phrase) use (&$phrasesSeen) {
+                $phrasesSeen[] = $phrase;
+
+                return $phrase === 'фраза два';
+            })
+            ->andThrow(new ConnectionException('cURL error 28: Connection timed out'));
+
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        $first = app(YandexSearchApiDailyPositionsCollector::class)
+            ->collectRange($project->id, $day->copy(), $day->copy());
+
+        $this->assertFalse($first->ok);
+        $this->assertTrue($first->requeue);
+        $this->assertSame(1, SerpPosition::query()->count());
+        $this->assertSame(['фраза один', 'фраза два'], $phrasesSeen);
+
+        $phrasesSeen = [];
+        $searchApiResume = Mockery::mock(YandexSearchApiService::class);
+        $searchApiResume->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApiResume->shouldReceive('searchWeb')
+            ->once()
+            ->withArgs(function (string $phrase) use (&$phrasesSeen) {
+                $phrasesSeen[] = $phrase;
+
+                return $phrase === 'фраза два';
+            })
+            ->andReturn([
+                ['position' => 2, 'url' => 'https://example.com/two', 'title' => 'Two'],
+            ]);
+        $searchApiResume->shouldReceive('resolvePositionForDomain')->once()->andReturn(2);
+        $this->app->instance(YandexSearchApiService::class, $searchApiResume);
+
+        $second = app(YandexSearchApiDailyPositionsCollector::class)
+            ->collectRange($project->id, $day->copy(), $day->copy());
+
+        $this->assertTrue($second->ok);
+        $this->assertSame(2, SerpPosition::query()->count());
+        $this->assertSame(['фраза два'], $phrasesSeen);
+    }
+
+    public function test_collect_range_skips_finished_day_on_retry_of_period(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.collect_time_budget_seconds' => 540,
+        ]);
+
+        Agency::query()->orderBy('id')->first()
+            ?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один']],
+                ],
+            ],
+        ]);
+
+        $yesterday = Carbon::parse('2026-11-30', 'UTC');
+        $today = Carbon::parse('2026-12-01', 'UTC');
+        $apiCalls = 0;
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('searchWeb')
+            ->twice()
+            ->andReturnUsing(function () use (&$apiCalls) {
+                $apiCalls++;
+
+                if ($apiCalls === 1) {
+                    return [
+                        ['position' => 1, 'url' => 'https://example.com', 'title' => 'Yesterday'],
+                    ];
+                }
+
+                throw new ConnectionException('cURL error 28: Connection timed out');
+            });
+        $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        $first = app(YandexSearchApiDailyPositionsCollector::class)
+            ->collectRange($project->id, $yesterday->copy(), $today->copy());
+
+        $this->assertFalse($first->ok);
+        $this->assertTrue($first->requeue);
+        $this->assertSame(2, $apiCalls);
+        $this->assertSame(1, SerpPosition::query()->count());
+
+        $apiCalls = 0;
+        $searchApiResume = Mockery::mock(YandexSearchApiService::class);
+        $searchApiResume->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApiResume->shouldReceive('searchWeb')
+            ->once()
+            ->andReturnUsing(function () use (&$apiCalls) {
+                $apiCalls++;
+
+                return [
+                    ['position' => 2, 'url' => 'https://example.com/today', 'title' => 'Today'],
+                ];
+            });
+        $searchApiResume->shouldReceive('resolvePositionForDomain')->once()->andReturn(2);
+        $this->app->instance(YandexSearchApiService::class, $searchApiResume);
+
+        $second = app(YandexSearchApiDailyPositionsCollector::class)
+            ->collectRange($project->id, $yesterday->copy(), $today->copy());
+
+        $this->assertTrue($second->ok);
+        $this->assertSame(1, $apiCalls);
+        $this->assertSame(2, SerpPosition::query()->count());
     }
 }

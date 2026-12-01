@@ -250,8 +250,11 @@ class GoogleSheetsSpendingsParser
         $formats = [
             'd.m.Y H:i:s',
             'd.m.Y H:i',
+            'j.n.Y H:i:s',
+            'j.n.Y H:i',
             'Y-m-d H:i:s',
             'Y-m-d H:i',
+            'Y-m-d\TH:i:s\Z',
             'd.m.Y',
             'd.m.y',
             'j.n.Y',

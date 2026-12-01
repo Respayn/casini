@@ -88,7 +88,9 @@ class GoogleSheetsSpendingsParserTest extends TestCase
         $programmingRows = [
             ['Проект', 'Статус оплаты', 'Объём ИТОГО', 'Итоговый ценник'],
             ['example.com', '06.11.2026 12:30', '1', '1200'],
+            ['example.com', '6.11.2026 12:30', '1', '400'],
             ['example.com', '2026-11-06 12:30:00', '2', '800'],
+            ['example.com', '2026-11-06T12:30:00Z', '1', '300'],
             ['example.com', '06.11.23', '9', '9000'],
             ['example.com', '31.11.2026', '5', '5000'],
         ];
@@ -99,13 +101,15 @@ class GoogleSheetsSpendingsParserTest extends TestCase
             self::PROJECT_URL,
         );
 
-        $this->assertSame(3.0, $programming['hours']);
-        $this->assertSame(2000.0, $programming['sum']);
+        $this->assertSame(5.0, $programming['hours']);
+        $this->assertSame(2700.0, $programming['sum']);
 
         $copyrightingRows = [
             ['Проект', 'Статус оплаты', 'Объем ИТОГО, знак', 'Итоговый ценник'],
             ['example.com', '06.11.2026 12:30', '10', '100'],
+            ['example.com', '6.11.2026 12:30', '5', '50'],
             ['example.com', '2026-11-06 12:30:00', '20', '200'],
+            ['example.com', '2026-11-06T12:30:00Z', '15', '150'],
             ['example.com', '06.11.23', '90', '900'],
             ['example.com', '31.11.2026', '50', '500'],
         ];
@@ -116,8 +120,8 @@ class GoogleSheetsSpendingsParserTest extends TestCase
             self::PROJECT_URL,
         );
 
-        $this->assertSame(30.0, $copyrighting['hours']);
-        $this->assertSame(300.0, $copyrighting['sum']);
+        $this->assertSame(50.0, $copyrighting['hours']);
+        $this->assertSame(500.0, $copyrighting['sum']);
     }
 
     #[Test]

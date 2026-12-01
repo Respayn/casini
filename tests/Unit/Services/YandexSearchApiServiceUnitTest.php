@@ -2,9 +2,11 @@
 
 namespace Tests\Unit\Services;
 
+use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
 use App\Services\YandexSearchApiService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\Test;
@@ -104,6 +106,36 @@ class YandexSearchApiServiceUnitTest extends TestCase
             $this->fail('Ожидался RequestException после исчерпания повторов 429');
         } catch (RequestException) {
             Http::assertSentCount(3);
+        }
+    }
+
+    #[Test]
+    public function test_search_web_interrupts_when_deadline_expires_during_429_retries(): void
+    {
+        config(['services.yandex_search_api.min_interval_ms' => 0]);
+
+        $startedAt = Carbon::parse('2026-12-01 12:00:00', 'UTC');
+        Carbon::setTestNow($startedAt);
+        $deadline = $startedAt->copy()->addSeconds(5);
+
+        $call = 0;
+        Http::fake(function () use (&$call, $startedAt) {
+            $call++;
+            Carbon::setTestNow($startedAt->copy()->addSeconds(3 * $call));
+
+            return Http::response(['message' => 'rate quota limit exceed'], 429);
+        });
+
+        $service = new YandexSearchApiService;
+
+        try {
+            $service->searchWeb('фраза у дедлайна', 213, deadline: $deadline);
+            $this->fail('Ожидался YandexSearchApiCollectInterrupted при исчерпании бюджета времени');
+        } catch (YandexSearchApiCollectInterrupted $e) {
+            $this->assertStringContainsString('лимиту времени', $e->getMessage());
+            Http::assertSentCount(2);
+        } finally {
+            Carbon::setTestNow();
         }
     }
 
