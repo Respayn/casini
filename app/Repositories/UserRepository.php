@@ -205,7 +205,19 @@ class UserRepository extends EloquentRepository
                 }
             }
 
-            return $user;
+            // 4. Роль: при создании assignRole есть, при обновлении раньше не писали
+            if (array_key_exists('role_id', $data)) {
+                if (empty($data['role_id'])) {
+                    $user->syncRoles([]);
+                } else {
+                    $roleName = Role::query()->find($data['role_id'])?->name;
+                    if ($roleName !== null) {
+                        $user->syncRoles([$roleName]);
+                    }
+                }
+            }
+
+            return $user->fresh(['roles']);
         });
     }
 
