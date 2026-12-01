@@ -247,7 +247,20 @@ class GoogleSheetsSpendingsParser
      */
     private function parseSheetDate(string $value): ?Carbon
     {
-        foreach (['d.m.Y', 'd.m.y', 'j.n.Y', 'j.n.y', 'Y-m-d', 'd/m/Y'] as $format) {
+        $formats = [
+            'd.m.Y H:i:s',
+            'd.m.Y H:i',
+            'Y-m-d H:i:s',
+            'Y-m-d H:i',
+            'd.m.Y',
+            'd.m.y',
+            'j.n.Y',
+            'j.n.y',
+            'Y-m-d',
+            'd/m/Y',
+        ];
+
+        foreach ($formats as $format) {
             try {
                 $date = Carbon::createFromFormat('!'.$format, $value);
             } catch (\Throwable) {

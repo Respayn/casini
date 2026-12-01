@@ -83,6 +83,44 @@ class GoogleSheetsSpendingsParserTest extends TestCase
     }
 
     #[Test]
+    public function it_includes_dates_with_time_on_both_sheets_and_rejects_invalid(): void
+    {
+        $programmingRows = [
+            ['Проект', 'Статус оплаты', 'Объём ИТОГО', 'Итоговый ценник'],
+            ['example.com', '06.11.2026 12:30', '1', '1200'],
+            ['example.com', '2026-11-06 12:30:00', '2', '800'],
+            ['example.com', '06.11.23', '9', '9000'],
+            ['example.com', '31.11.2026', '5', '5000'],
+        ];
+
+        $programming = $this->parser->parseProgrammingSheet(
+            $programmingRows,
+            Carbon::parse('2026-11-01'),
+            self::PROJECT_URL,
+        );
+
+        $this->assertSame(3.0, $programming['hours']);
+        $this->assertSame(2000.0, $programming['sum']);
+
+        $copyrightingRows = [
+            ['Проект', 'Статус оплаты', 'Объем ИТОГО, знак', 'Итоговый ценник'],
+            ['example.com', '06.11.2026 12:30', '10', '100'],
+            ['example.com', '2026-11-06 12:30:00', '20', '200'],
+            ['example.com', '06.11.23', '90', '900'],
+            ['example.com', '31.11.2026', '50', '500'],
+        ];
+
+        $copyrighting = $this->parser->parseCopyrightingSheet(
+            $copyrightingRows,
+            Carbon::parse('2026-11-01'),
+            self::PROJECT_URL,
+        );
+
+        $this->assertSame(30.0, $copyrighting['hours']);
+        $this->assertSame(300.0, $copyrighting['sum']);
+    }
+
+    #[Test]
     public function it_returns_zero_when_no_rows_match_month(): void
     {
         $rows = [

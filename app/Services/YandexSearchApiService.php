@@ -148,9 +148,15 @@ class YandexSearchApiService
         $store = Cache::getStore();
 
         if ($store instanceof LockProvider) {
-            Cache::lock(self::RATE_LIMIT_LOCK_KEY, 10)->block(10, function () use ($intervalMs): void {
-                $this->reserveRateLimitSlot($intervalMs);
-            });
+            $lockWaitSeconds = max(0, (int) config('services.yandex_search_api.lock_wait_seconds', 10));
+            $lockSeconds = max(10, (int) ceil($intervalMs / 1000) + 5);
+
+            Cache::lock(self::RATE_LIMIT_LOCK_KEY, $lockSeconds)->block(
+                $lockWaitSeconds,
+                function () use ($intervalMs): void {
+                    $this->reserveRateLimitSlot($intervalMs);
+                }
+            );
 
             return;
         }

@@ -3,6 +3,7 @@
 namespace Tests\Unit\Services;
 
 use App\Services\YandexSearchApiService;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -103,6 +104,36 @@ class YandexSearchApiServiceUnitTest extends TestCase
             $this->fail('Ожидался RequestException после исчерпания повторов 429');
         } catch (RequestException) {
             Http::assertSentCount(3);
+        }
+    }
+
+    #[Test]
+    public function test_search_web_throws_when_rate_limit_lock_is_busy(): void
+    {
+        config([
+            'services.yandex_search_api.min_interval_ms' => 100,
+            'services.yandex_search_api.lock_wait_seconds' => 0,
+        ]);
+
+        Http::fake([
+            'searchapi.test/*' => Http::response([
+                'groups' => [
+                    ['documents' => [['url' => 'https://example.com', 'title' => 'Example']]],
+                ],
+            ], 200),
+        ]);
+
+        $lock = Cache::lock('yandex_search_api.rate_limit.lock', 10);
+        $this->assertTrue($lock->get());
+
+        try {
+            $service = new YandexSearchApiService;
+            $service->searchWeb('фраза при занятом замке', 213);
+            $this->fail('Ожидался LockTimeoutException при занятом замке');
+        } catch (LockTimeoutException) {
+            Http::assertNothingSent();
+        } finally {
+            $lock->release();
         }
     }
 
