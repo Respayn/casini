@@ -633,7 +633,8 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         );
 
         Cache::flush();
-        Carbon::setTestNow(Carbon::parse('2026-12-02 12:00:00', 'UTC'));
+        // Два полуночи: 1 декабря уже старше «вчера», API не зовут.
+        Carbon::setTestNow(Carbon::parse('2026-12-03 12:00:00', 'UTC'));
         Http::fake();
 
         $second = app(YandexSearchApiDailyPositionsCollector::class)
@@ -703,7 +704,7 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         );
 
         Cache::flush();
-        Carbon::setTestNow(Carbon::parse('2026-12-02 12:00:00', 'UTC'));
+        Carbon::setTestNow(Carbon::parse('2026-12-03 12:00:00', 'UTC'));
         Http::fake();
 
         $result = app(YandexSearchApiDailyPositionsCollector::class)
