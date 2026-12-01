@@ -12,6 +12,7 @@
 
 @php
     $wireModel = $attributes->wire('model')->value();
+    $hasWireModel = filled($wireModel);
     $optionsForJs = $options instanceof \Illuminate\Support\Collection
         ? $options->values()->all()
         : (array) $options;
@@ -20,7 +21,7 @@
     $currentValue = null;
     try {
         $livewire = \Livewire\Livewire::current();
-        if ($livewire && filled($wireModel)) {
+        if ($livewire && $hasWireModel) {
             $currentValue = data_get($livewire, $wireModel);
         }
     } catch (\Throwable $e) {
@@ -43,13 +44,16 @@
     }
 @endphp
 
+{{--
+  Livewire 4: wire:model / x-model на корне + x-modelable="selected".
+  Не использовать @entangle и не вырезать wire:model из attributes.
+--}}
 <div
     class="flex w-full flex-col gap-2"
     x-data="{
         open: false,
         options: @js($optionsForJs),
-        {{-- Сразу значение из Livewire, иначе мигает placeholder до гидрации --}}
-        selected: @entangle($attributes->wire('model')),
+        selected: null,
         disabled: {{ $disabled ? 'true' : 'false' }},
         searchable: {{ $searchable ? 'true' : 'false' }},
         searchQuery: '',
@@ -130,7 +134,8 @@
             this.searchQuery = '';
         }
     }"
-    {{ $attributes->whereDoesntStartWith('wire:model') }}
+    x-modelable="selected"
+    {{ $attributes }}
 >
     @if ($label)
         <label class="text-primary-text text-sm font-semibold">

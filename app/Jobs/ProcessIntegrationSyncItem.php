@@ -71,10 +71,13 @@ class ProcessIntegrationSyncItem implements ShouldQueue
             'attempts' => $item->attempts + 1,
         ]);
 
+        $jobDeadline = now()->addSeconds(max(1, $this->timeout - 60));
+
         try {
             $result = $collector->collect(new IntegrationSyncCollectContext(
                 projectId: (int) $item->project_id,
                 targetDate: $run->target_date->copy(),
+                jobDeadline: $jobDeadline,
             ));
         } catch (Throwable $e) {
             $message = SafeLogger::publicMessage($e);

@@ -2,7 +2,12 @@
 
 namespace App\Services;
 
+use App\Services\YandexSearchApi\YandexSearchApiAuthException;
+use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -12,6 +17,13 @@ class YandexSearchApiService
     private const DEFAULT_BASE_URL = 'https://searchapi.api.cloud.yandex.net/v2/web/search';
 
     private const MAX_RESULTS = 100;
+
+    /** Первый запрос + 2 повтора той же фразы при HTTP 429. */
+    private const MAX_ATTEMPTS = 3;
+
+    private const RATE_LIMIT_CACHE_KEY = 'yandex_search_api.rate_limit.next_at_ms';
+
+    private const RATE_LIMIT_LOCK_KEY = 'yandex_search_api.rate_limit.lock';
 
     private ?string $apiKey = null;
 
@@ -52,8 +64,12 @@ class YandexSearchApiService
     /**
      * @return list<array{position: int, url: string, title: string}>
      */
-    public function searchWeb(string $phrase, int $regionId, int $results = self::MAX_RESULTS): array
-    {
+    public function searchWeb(
+        string $phrase,
+        int $regionId,
+        int $results = self::MAX_RESULTS,
+        ?Carbon $deadline = null,
+    ): array {
         $this->validateCredentials();
         [$apiKey, $folderId] = $this->resolveCredentials();
 
@@ -73,32 +89,182 @@ class YandexSearchApiService
             ],
         ];
 
-        $response = Http::withHeaders([
-            'Authorization' => 'Api-Key '.$apiKey,
-            'Content-Type' => 'application/json',
-        ])
-            ->timeout($timeout)
-            ->acceptJson()
-            ->post($baseUrl, $payload);
+        $lastException = null;
 
-        if ($response->status() === 429 || $response->serverError()) {
-            throw new RequestException($response);
+        for ($attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++) {
+            $this->ensureWithinDeadline($deadline);
+            $this->waitForRateLimit($deadline);
+            $this->ensureWithinDeadline($deadline);
+
+            $httpTimeout = $this->httpTimeoutSeconds($timeout, $deadline);
+
+            $response = Http::withHeaders([
+                'Authorization' => 'Api-Key '.$apiKey,
+                'Content-Type' => 'application/json',
+            ])
+                ->timeout($httpTimeout)
+                ->acceptJson()
+                ->post($baseUrl, $payload);
+
+            if ($response->status() === 429) {
+                $lastException = new RequestException($response);
+
+                if ($attempt < self::MAX_ATTEMPTS) {
+                    Log::info('Yandex Search API rate limited, retrying phrase', [
+                        'phrase' => $phrase,
+                        'region_id' => $regionId,
+                        'attempt' => $attempt,
+                    ]);
+
+                    continue;
+                }
+
+                throw $lastException;
+            }
+
+            if ($response->serverError()) {
+                throw new RequestException($response);
+            }
+
+            $status = $response->status();
+
+            if ($status === 401 || $status === 403) {
+                Log::warning('Yandex Search API authorization failed', [
+                    'status' => $status,
+                    'body' => Str::limit($response->body(), 500),
+                    'phrase' => $phrase,
+                    'region_id' => $regionId,
+                ]);
+
+                throw new YandexSearchApiAuthException(
+                    'Yandex Search API: ошибка авторизации HTTP '.$status
+                );
+            }
+
+            if (! $response->successful()) {
+                Log::warning('Yandex Search API request failed', [
+                    'status' => $status,
+                    'body' => Str::limit($response->body(), 500),
+                    'phrase' => $phrase,
+                    'region_id' => $regionId,
+                ]);
+
+                throw new \RuntimeException(
+                    'Yandex Search API error HTTP '.$status.': '.Str::limit($response->body(), 200)
+                );
+            }
+
+            return $this->parseOrganicResults($response->json() ?? []);
         }
 
-        if (! $response->successful()) {
-            Log::warning('Yandex Search API request failed', [
-                'status' => $response->status(),
-                'body' => Str::limit($response->body(), 500),
-                'phrase' => $phrase,
-                'region_id' => $regionId,
-            ]);
+        throw $lastException ?? new \RuntimeException('Yandex Search API: исчерпаны попытки запроса');
+    }
 
-            throw new \RuntimeException(
-                'Yandex Search API error HTTP '.$response->status().': '.Str::limit($response->body(), 200)
+    /**
+     * Общая пауза на ключ: Яндекс пускает 1 запрос в секунду.
+     */
+    private function waitForRateLimit(?Carbon $deadline = null): void
+    {
+        $intervalMs = (int) config('services.yandex_search_api.min_interval_ms', 1100);
+
+        if ($intervalMs <= 0) {
+            return;
+        }
+
+        $store = Cache::getStore();
+
+        if ($store instanceof LockProvider) {
+            $lockWaitSeconds = max(0, (int) config('services.yandex_search_api.lock_wait_seconds', 10));
+            $remainingSeconds = $this->remainingSeconds($deadline);
+
+            if ($remainingSeconds !== null) {
+                if ($remainingSeconds <= 0) {
+                    throw new YandexSearchApiCollectInterrupted(
+                        'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.',
+                    );
+                }
+
+                $lockWaitSeconds = min($lockWaitSeconds, $remainingSeconds);
+            }
+
+            $lockSeconds = max(10, (int) ceil($intervalMs / 1000) + 5);
+
+            Cache::lock(self::RATE_LIMIT_LOCK_KEY, $lockSeconds)->block(
+                $lockWaitSeconds,
+                function () use ($intervalMs, $deadline): void {
+                    $this->reserveRateLimitSlot($intervalMs, $deadline);
+                }
+            );
+
+            return;
+        }
+
+        $this->reserveRateLimitSlot($intervalMs, $deadline);
+    }
+
+    private function reserveRateLimitSlot(int $intervalMs, ?Carbon $deadline = null): void
+    {
+        $nowMs = (int) floor(microtime(true) * 1000);
+        $nextAtMs = (int) Cache::get(self::RATE_LIMIT_CACHE_KEY, 0);
+
+        if ($nextAtMs > $nowMs) {
+            $waitMs = $nextAtMs - $nowMs;
+
+            if ($deadline !== null) {
+                $remainingMs = max(0, ($deadline->getTimestamp() * 1000) - $nowMs);
+
+                if ($remainingMs <= 0 || $waitMs > $remainingMs) {
+                    throw new YandexSearchApiCollectInterrupted(
+                        'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.',
+                    );
+                }
+            }
+
+            usleep($waitMs * 1000);
+            $nowMs = (int) floor(microtime(true) * 1000);
+        }
+
+        Cache::put(self::RATE_LIMIT_CACHE_KEY, $nowMs + $intervalMs, now()->addMinutes(5));
+    }
+
+    private function ensureWithinDeadline(?Carbon $deadline): void
+    {
+        if ($deadline === null) {
+            return;
+        }
+
+        if (Carbon::now()->gte($deadline)) {
+            throw new YandexSearchApiCollectInterrupted(
+                'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.',
+            );
+        }
+    }
+
+    private function remainingSeconds(?Carbon $deadline): ?int
+    {
+        if ($deadline === null) {
+            return null;
+        }
+
+        return max(0, $deadline->getTimestamp() - Carbon::now()->getTimestamp());
+    }
+
+    private function httpTimeoutSeconds(int $configuredTimeout, ?Carbon $deadline): int
+    {
+        $timeout = max(1, $configuredTimeout);
+        $remaining = $this->remainingSeconds($deadline);
+
+        if ($remaining === null) {
+            return $timeout;
+        }
+
+        if ($remaining <= 0) {
+            throw new YandexSearchApiCollectInterrupted(
+                'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.',
             );
         }
 
-        return $this->parseOrganicResults($response->json() ?? []);
+        return max(1, min($timeout, $remaining));
     }
 
     /**

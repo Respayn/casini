@@ -61,8 +61,12 @@ class GoogleSheetsSpendingsCollector implements IntegrationSyncCollector
     /**
      * Ручное обновление и backfill: месяц конца периода (его показывают Каналы).
      */
-    public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-    {
+    public function collectRange(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        ?Carbon $jobDeadline = null,
+    ): IntegrationSyncResult {
         return $this->run(
             $projectId,
             fn () => $this->googleSheetsService->syncProjectMonth($projectId, $to->copy()->startOfMonth()),

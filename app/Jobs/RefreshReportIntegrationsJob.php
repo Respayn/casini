@@ -64,6 +64,8 @@ class RefreshReportIntegrationsJob implements ShouldQueue
             return;
         }
 
+        $jobDeadline = Carbon::now()->addSeconds(max(1, $this->timeout - 60));
+
         try {
             $outcome = $metricsRefreshService->refreshSingleProject(
                 $this->agencyId,
@@ -72,6 +74,7 @@ class RefreshReportIntegrationsJob implements ShouldQueue
                 Carbon::parse($this->periodFrom)->startOfDay(),
                 Carbon::parse($this->periodTo)->startOfDay(),
                 $this->withDirectBudget,
+                $jobDeadline,
             );
         } catch (Throwable $e) {
             Log::warning('Manual refresh job failed', [

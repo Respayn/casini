@@ -55,8 +55,12 @@ class YandexMetrikaReportsCollector implements IntegrationSyncCollector
         );
     }
 
-    public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-    {
+    public function collectRange(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        ?Carbon $jobDeadline = null,
+    ): IntegrationSyncResult {
         return $this->sync(
             $projectId,
             fn (string $_syncEnabledAt) => $this->syncPeriod->requestedRange($from, $to),

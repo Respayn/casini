@@ -56,8 +56,12 @@ class CallibriDailyLeadsCollector implements IntegrationSyncCollector
     /**
      * Съём лидов за период: сырые записи в callibri_leads + дневной агрегат (в т.ч. 0).
      */
-    public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-    {
+    public function collectRange(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        ?Carbon $jobDeadline = null,
+    ): IntegrationSyncResult {
         if ($this->credentials->callibri($projectId) === null) {
             return IntegrationSyncResult::failure(
                 'Нет настроенной интеграции Callibri',
