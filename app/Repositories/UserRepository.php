@@ -205,14 +205,29 @@ class UserRepository extends EloquentRepository
                 }
             }
 
-            // 4. Роль: при создании assignRole есть, при обновлении раньше не писали
-            if (array_key_exists('role_id', $data)) {
-                if (empty($data['role_id'])) {
-                    $user->syncRoles([]);
-                } else {
-                    $roleName = Role::query()->find($data['role_id'])?->name;
+            // 4. Роль: меняем только если выбранная (первая) роль реально другая.
+            // Остальные назначения оставляем.
+            if (array_key_exists('role_id', $data) && ! empty($data['role_id'])) {
+                $newRoleId = (int) $data['role_id'];
+                $currentRoles = $user->roles()->get();
+                $primaryRole = $currentRoles->first();
+
+                if ($primaryRole === null || (int) $primaryRole->id !== $newRoleId) {
+                    $roleName = Role::query()->find($newRoleId)?->name;
+
                     if ($roleName !== null) {
-                        $user->syncRoles([$roleName]);
+                        $remainingRoleNames = $currentRoles
+                            ->when(
+                                $primaryRole !== null,
+                                fn ($roles) => $roles->where('id', '!=', $primaryRole->id)
+                            )
+                            ->pluck('name')
+                            ->all();
+
+                        $user->syncRoles(array_values(array_unique([
+                            $roleName,
+                            ...$remainingRoleNames,
+                        ])));
                     }
                 }
             }

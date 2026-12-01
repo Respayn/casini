@@ -48,7 +48,9 @@ class extends Component
         $this->user = $user;
         $this->form->from($user);
         $this->rates = $ratesService->getRates();
-        $this->roles = $roleService->getRoleOptions();
+        $this->roles = UserProfileAccess::filterAssignableRoleOptions(
+            $roleService->getRoleOptions()
+        );
     }
 
     public function rendering($view): void
@@ -184,6 +186,24 @@ class extends Component
 
         if (! $passwordChanged) {
             unset($data['password']);
+        }
+
+        $requestedRoleId = $this->form->role_id !== null ? (int) $this->form->role_id : null;
+        $currentPrimaryRoleId = $this->user->roles->first()?->id;
+        $roleIsChanging = $requestedRoleId !== null
+            && (int) $currentPrimaryRoleId !== $requestedRoleId;
+
+        if ($roleIsChanging
+            && (
+                ! UserProfileAccess::canChangeTargetRole($this->user)
+                || ! UserProfileAccess::canAssignRoleId($requestedRoleId)
+            )
+        ) {
+            throw UnauthorizedException::forPermissions(
+                SystemSettingsSectionPermissions::editPermissionNames(
+                    SystemSettingsSectionPermissions::users()
+                )
+            );
         }
 
         $data = UserProfileAccess::mergeSavePayload($this->user, $data);

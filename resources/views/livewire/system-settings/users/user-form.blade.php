@@ -72,12 +72,12 @@
 
             <x-form.form-field>
                 <x-form.form-label required tooltip="Определяет уровень доступа">Роль</x-form.form-label>
-                <x-permissions.field-guard :enabled="$canEditUserAdminFields">
+                <x-permissions.field-guard :enabled="$canEditUserAdminFields && ! ($isOwnProfile ?? false)">
                     <x-form.select
                         wire:model="form.role_id"
                         :options="$roles"
                         placeholder="Выберите роль"
-                        :disabled="! $canEditUserAdminFields"
+                        :disabled="! $canEditUserAdminFields || ($isOwnProfile ?? false)"
                     />
                 </x-permissions.field-guard>
             </x-form.form-field>

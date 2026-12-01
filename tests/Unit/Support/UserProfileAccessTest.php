@@ -71,4 +71,24 @@ class UserProfileAccessTest extends TestCase
             UserProfileAccess::mergeSavePayload($user, $payload, $user)
         );
     }
+
+    public function test_merge_save_payload_strips_own_role_id_even_with_edit(): void
+    {
+        $role = Role::findByName(RoleEnum::MANAGER->value);
+        $role->syncPermissions([
+            'edit system settings users',
+        ]);
+
+        $user = User::factory()->create(['is_active' => true]);
+        $user->assignRole($role);
+
+        $payload = UserProfileAccess::mergeSavePayload($user, [
+            'first_name' => 'Пётр',
+            'role_id' => Role::findByName(RoleEnum::ADMIN->value)->id,
+        ], $user);
+
+        $this->assertSame([
+            'first_name' => 'Пётр',
+        ], $payload);
+    }
 }

@@ -10,6 +10,7 @@ use App\Services\RateService;
 use App\Services\RoleService;
 use App\Services\UserService;
 use App\Support\SystemSettingsSectionPermissions;
+use App\Support\UserProfileAccess;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
@@ -42,8 +43,9 @@ class extends Component
         RoleService $roleService
     ) {
         $this->rates = $ratesService->getRates(); // Получить список ставок для селекта
-        // Получение ролей для выпадающего списка, если нужно
-        $this->roles = $roleService->getRoleOptions();
+        $this->roles = UserProfileAccess::filterAssignableRoleOptions(
+            $roleService->getRoleOptions()
+        );
     }
 
     #[Computed]
@@ -96,6 +98,15 @@ class extends Component
 
         $this->form->account_status = UserAccountStatus::PendingEmail->value;
         $this->validate();
+
+        $requestedRoleId = $this->form->role_id !== null ? (int) $this->form->role_id : null;
+        if (! UserProfileAccess::canAssignRoleId($requestedRoleId)) {
+            throw UnauthorizedException::forPermissions(
+                SystemSettingsSectionPermissions::editPermissionNames(
+                    SystemSettingsSectionPermissions::users()
+                )
+            );
+        }
 
         // TODO: Вынести в репозиторий
         if ($this->form->photo) {
