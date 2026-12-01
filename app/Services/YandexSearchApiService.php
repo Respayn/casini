@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Http\Client\RequestException;
@@ -125,16 +126,31 @@ class YandexSearchApiService
                 throw new RequestException($response);
             }
 
+            $status = $response->status();
+
+            if ($status === 401 || $status === 403) {
+                Log::warning('Yandex Search API authorization failed', [
+                    'status' => $status,
+                    'body' => Str::limit($response->body(), 500),
+                    'phrase' => $phrase,
+                    'region_id' => $regionId,
+                ]);
+
+                throw new YandexSearchApiAuthException(
+                    'Yandex Search API: ошибка авторизации HTTP '.$status
+                );
+            }
+
             if (! $response->successful()) {
                 Log::warning('Yandex Search API request failed', [
-                    'status' => $response->status(),
+                    'status' => $status,
                     'body' => Str::limit($response->body(), 500),
                     'phrase' => $phrase,
                     'region_id' => $regionId,
                 ]);
 
                 throw new \RuntimeException(
-                    'Yandex Search API error HTTP '.$response->status().': '.Str::limit($response->body(), 200)
+                    'Yandex Search API error HTTP '.$status.': '.Str::limit($response->body(), 200)
                 );
             }
 

@@ -206,8 +206,12 @@ class IntegrationSyncDispatcherTest extends TestCase
                 return IntegrationSyncResult::success();
             }
 
-            public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-            {
+            public function collectRange(
+                int $projectId,
+                Carbon $from,
+                Carbon $to,
+                ?Carbon $jobDeadline = null,
+            ): IntegrationSyncResult {
                 return IntegrationSyncResult::success();
             }
         };

@@ -56,8 +56,12 @@ class YandexDirectCampaignStatsCollector implements IntegrationSyncCollector
      * Съём статистики кампаний за период: 2 запроса к API (с НДС / без),
      * замена строк за дни периода в yandex_direct_campaign_stats.
      */
-    public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-    {
+    public function collectRange(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        ?Carbon $jobDeadline = null,
+    ): IntegrationSyncResult {
         $credentials = $this->credentials->yandexDirect($projectId);
 
         if ($credentials === null) {

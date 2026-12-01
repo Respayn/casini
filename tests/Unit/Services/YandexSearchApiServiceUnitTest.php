@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Services;
 
+use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
 use App\Services\YandexSearchApiService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -107,6 +108,21 @@ class YandexSearchApiServiceUnitTest extends TestCase
         } catch (RequestException) {
             Http::assertSentCount(3);
         }
+    }
+
+    #[Test]
+    public function test_search_web_throws_auth_exception_on_401(): void
+    {
+        config(['services.yandex_search_api.min_interval_ms' => 0]);
+
+        Http::fake([
+            'searchapi.test/*' => Http::response(['message' => 'Unauthorized'], 401),
+        ]);
+
+        $service = new YandexSearchApiService;
+
+        $this->expectException(YandexSearchApiAuthException::class);
+        $service->searchWeb('фраза без ключа', 213);
     }
 
     #[Test]

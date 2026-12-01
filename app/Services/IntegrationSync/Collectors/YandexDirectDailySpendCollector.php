@@ -54,8 +54,12 @@ class YandexDirectDailySpendCollector implements IntegrationSyncCollector
      * Съём расхода за период: 2 запроса к API (с НДС / без), upsert по дням.
      * Дни без строк в отчёте записываются как 0 — чтобы повторный клик не бил в API.
      */
-    public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-    {
+    public function collectRange(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        ?Carbon $jobDeadline = null,
+    ): IntegrationSyncResult {
         $credentials = $this->credentials->yandexDirect($projectId);
 
         if ($credentials === null) {

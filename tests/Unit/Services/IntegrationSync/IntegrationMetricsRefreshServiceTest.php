@@ -186,8 +186,12 @@ class IntegrationMetricsRefreshServiceTest extends TestCase
                 return IntegrationSyncResult::success();
             }
 
-            public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-            {
+            public function collectRange(
+                int $projectId,
+                Carbon $from,
+                Carbon $to,
+                ?Carbon $jobDeadline = null,
+            ): IntegrationSyncResult {
                 $this->calls[] = $this->collectorKey;
 
                 if ($this->fail) {
