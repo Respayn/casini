@@ -251,4 +251,51 @@ class LoginTest extends TestCase
 
         $this->assertAuthenticatedAs($user);
     }
+
+    #[Test]
+    public function test_staging_lockdown_blocks_non_allowed_user(): void
+    {
+        Config::set('auth.staging_login_lockdown.enabled', true);
+        Config::set('auth.staging_login_lockdown.allowed_user_ids', [1]);
+        Config::set('auth.staging_login_lockdown.production_login_url', 'https://casini.ru/login');
+
+        User::factory()->create([
+            'login' => 'auth_lockdown_blocked',
+            'email' => 'auth_lockdown_blocked@example.com',
+            'password' => 'secret123',
+            'is_active' => true,
+        ]);
+
+        Livewire::test('pages::auth.login')
+            ->set('userLogin', 'auth_lockdown_blocked')
+            ->set('password', 'secret123')
+            ->call('login')
+            ->assertHasErrors(['staging_lockdown' => __('auth.staging_lockdown')])
+            ->assertHasNoErrors('userLogin');
+
+        $this->assertGuest();
+    }
+
+    #[Test]
+    public function test_staging_lockdown_allows_listed_user_id(): void
+    {
+        $user = User::factory()->create([
+            'login' => 'auth_lockdown_admin',
+            'email' => 'auth_lockdown_admin@example.com',
+            'password' => 'secret123',
+            'is_active' => true,
+        ]);
+
+        Config::set('auth.staging_login_lockdown.enabled', true);
+        Config::set('auth.staging_login_lockdown.allowed_user_ids', [(int) $user->id]);
+
+        Livewire::test('pages::auth.login')
+            ->set('userLogin', 'auth_lockdown_admin')
+            ->set('password', 'secret123')
+            ->call('login')
+            ->assertHasNoErrors()
+            ->assertRedirect(route('channels', absolute: false));
+
+        $this->assertAuthenticatedAs($user);
+    }
 }
