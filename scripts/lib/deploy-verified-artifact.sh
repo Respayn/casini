@@ -26,7 +26,11 @@ pack_build_tar() {
 }
 
 sha256_file() {
-  shasum -a 256 "$1" | awk '{print $1}'
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
 }
 
 write_deploy_verified_json() {
@@ -108,4 +112,61 @@ publish_deploy_verified_artifact() {
     return 1
   fi
   printf '%s\n' "${checksum}"
+}
+
+# Возвращает 0 только если для commit есть непустой архив и согласованный с ним deploy-verified.json.
+is_deploy_release_published() {
+  local artifacts_dir="$1"
+  local verified_json="$2"
+  local commit="$3"
+
+  local tar_file="${artifacts_dir}/${commit}.tar.gz"
+  if [[ ! -s "${tar_file}" || ! -f "${verified_json}" ]]; then
+    return 1
+  fi
+
+  local actual_sum
+  actual_sum="$(sha256_file "${tar_file}" 2>/dev/null || true)"
+  if [[ ! "${actual_sum}" =~ ^[a-f0-9]{64}$ ]]; then
+    return 1
+  fi
+
+  python3 - "${verified_json}" "${commit}" "${actual_sum}" <<'PY' >/dev/null 2>&1
+import json
+import sys
+
+path, expected_commit, expected_sum = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+if not isinstance(data, dict):
+    sys.exit(1)
+if data.get("commit") != expected_commit or data.get("build_sha256") != expected_sum:
+    sys.exit(1)
+PY
+}
+
+cleanup_incomplete_deploy_release() {
+  local artifacts_dir="$1"
+  local commit="$2"
+
+  rm -f \
+    "${artifacts_dir}/${commit}.tar.gz" \
+    "${artifacts_dir}/${commit}.tar.gz.tmp"
+}
+
+finalize_deploy_artifact_pair() {
+  local tmp_tar="$1"
+  local target_tar="$2"
+  local tmp_json="$3"
+  local target_json="$4"
+
+  if ! mv -f "${tmp_tar}" "${target_tar}"; then
+    rm -f "${tmp_tar}" "${tmp_json}"
+    return 1
+  fi
+
+  if ! mv -f "${tmp_json}" "${target_json}"; then
+    rm -f "${target_tar}" "${tmp_tar}" "${tmp_json}"
+    return 1
+  fi
 }

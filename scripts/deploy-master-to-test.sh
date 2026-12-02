@@ -41,10 +41,25 @@ SHORT="$(git -C "${ROOT_DIR}" rev-parse --short "${COMMIT}")"
 echo "commit=${COMMIT} short=${SHORT}"
 
 echo "==> Проверка: этот SHA ещё не выкладывали на test"
-if ssh "${STAGING_HOST}" "test -f ${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"; then
-  echo "ERROR: архив ${SHORT} уже есть на test, повторная выкладка того же коммита запрещена" >&2
+HELPERS_CHECK="$(declare -f sha256_file is_deploy_release_published cleanup_incomplete_deploy_release)"
+ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${COMMIT}" "${SHORT}" <<REMOTE
+set -euo pipefail
+APP_DIR="\$1"
+COMMIT="\$2"
+SHORT="\$3"
+${HELPERS_CHECK}
+ARTIFACTS_DIR="\${APP_DIR}/storage/app/deploy-artifacts"
+VERIFIED_JSON="\${APP_DIR}/storage/app/deploy-verified.json"
+if is_deploy_release_published "\${ARTIFACTS_DIR}" "\${VERIFIED_JSON}" "\${COMMIT}"; then
+  echo "ERROR: релиз \${SHORT} уже опубликован и подтверждён на test, повторная выкладка того же коммита запрещена" >&2
   exit 1
 fi
+if [[ -e "\${ARTIFACTS_DIR}/\${COMMIT}.tar.gz" || -e "\${ARTIFACTS_DIR}/\${COMMIT}.tar.gz.tmp" || -e "\${VERIFIED_JSON}.tmp" ]]; then
+  echo "WARN: найдена неполная публикация \${SHORT} на test — очищаем остатки и повторяем выкладку" >&2
+  cleanup_incomplete_deploy_release "\${ARTIFACTS_DIR}" "\${COMMIT}"
+  rm -f "\${VERIFIED_JSON}.tmp"
+fi
+REMOTE
 
 BUILD_WT="$(mktemp -d "${TMPDIR:-/tmp}/casini-test-build.XXXXXX")"
 echo "==> Worktree сборки: ${BUILD_WT} @ ${SHORT}"
@@ -130,15 +145,20 @@ if ! scp -q "${LOCAL_ARTIFACTS}/${COMMIT}.tar.gz" "${STAGING_HOST}:${REMOTE_TAR_
   echo "ERROR: не удалось загрузить артефакты фронта на test для ${SHORT}" >&2
   exit 1
 fi
-ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${COMMIT}" "${REMOTE_TAR_TMP}" "${REMOTE_JSON_TMP}" <<'REMOTE'
+HELPERS_FINALIZE="$(declare -f finalize_deploy_artifact_pair)"
+ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${COMMIT}" "${REMOTE_TAR_TMP}" "${REMOTE_JSON_TMP}" <<REMOTE
 set -euo pipefail
-APP_DIR="$1"
-COMMIT="$2"
-REMOTE_TAR_TMP="$3"
-REMOTE_JSON_TMP="$4"
-mv -f "${REMOTE_TAR_TMP}" "${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"
-mv -f "${REMOTE_JSON_TMP}" "${APP_DIR}/storage/app/deploy-verified.json"
-chown -R www-data:www-data "${APP_DIR}/storage/app/deploy-verified.json" "${APP_DIR}/storage/app/deploy-artifacts"
+APP_DIR="\$1"
+COMMIT="\$2"
+REMOTE_TAR_TMP="\$3"
+REMOTE_JSON_TMP="\$4"
+${HELPERS_FINALIZE}
+finalize_deploy_artifact_pair \
+  "\${REMOTE_TAR_TMP}" \
+  "\${APP_DIR}/storage/app/deploy-artifacts/\${COMMIT}.tar.gz" \
+  "\${REMOTE_JSON_TMP}" \
+  "\${APP_DIR}/storage/app/deploy-verified.json"
+chown -R www-data:www-data "\${APP_DIR}/storage/app/deploy-verified.json" "\${APP_DIR}/storage/app/deploy-artifacts"
 REMOTE
 
 echo "OK: https://test.casini.ru на ${SHORT} (verified ${CHECKSUM:0:12}…)"

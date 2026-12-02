@@ -30,7 +30,10 @@ class PrStandReleaseScriptsTest extends TestCase
         );
 
         $this->assertStringContainsString('повторная выкладка того же коммита запрещена', $script);
-        $artifactCheckPos = strpos($script, 'deploy-artifacts/${COMMIT}.tar.gz');
+        $this->assertStringContainsString('is_deploy_release_published', $script);
+        $this->assertStringContainsString('cleanup_incomplete_deploy_release', $script);
+        $this->assertStringContainsString('finalize_deploy_artifact_pair', $script);
+        $artifactCheckPos = strpos($script, 'is_deploy_release_published');
         $worktreeAddPos = strpos($script, 'worktree add --detach');
         $resetHardPos = strpos($script, 'git reset --hard');
         $rsyncBuildPos = strpos($script, 'rsync -az --delete "${BUILD_WT}/public/build/"');
@@ -195,6 +198,121 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertNotSame(0, $code);
         $this->assertSame('', trim(implode("\n", $out)));
         $this->assertFileDoesNotExist($artifacts.'/'.$commit.'.tar.gz');
+    }
+
+    #[Test]
+    public function test_failed_second_mv_allows_recovery_and_retry(): void
+    {
+        $lib = base_path('scripts/lib/deploy-verified-artifact.sh');
+        $this->assertFileExists($lib);
+
+        $root = sys_get_temp_dir().'/casini-mv-retry-'.uniqid('', true);
+        $artifacts = $root.'/artifacts';
+        $verified = $root.'/deploy-verified.json';
+        mkdir($artifacts, 0777, true);
+
+        $prevCommit = str_repeat('1', 40);
+        $newCommit = str_repeat('2', 40);
+        file_put_contents($verified, json_encode([
+            'commit' => $prevCommit,
+            'build_sha256' => str_repeat('0', 64),
+            'verified_at' => '2026-12-02T10:00:00Z',
+        ], JSON_PRETTY_PRINT));
+
+        $tarTmp = $artifacts.'/'.$newCommit.'.tar.gz.tmp';
+        $tarTarget = $artifacts.'/'.$newCommit.'.tar.gz';
+        $jsonTmp = $root.'/deploy-verified.json.tmp';
+        file_put_contents($tarTmp, 'fake-tar-content');
+        $tarSum = hash_file('sha256', $tarTmp);
+        file_put_contents($jsonTmp, json_encode([
+            'commit' => $newCommit,
+            'build_sha256' => $tarSum,
+            'verified_at' => '2026-12-02T12:00:00Z',
+        ], JSON_PRETTY_PRINT));
+
+        // Имитируем сбой второго mv: первый mv (архив) проходит, второй mv (JSON) падает.
+        $failCmd = sprintf(
+            'bash -c %s',
+            escapeshellarg(
+                'set +e; '.
+                'source '.escapeshellarg($lib).'; '.
+                'mv() { if [[ "$*" == *"deploy-verified.json"* ]]; then return 1; fi; command mv "$@"; }; '.
+                'finalize_deploy_artifact_pair '.
+                escapeshellarg($tarTmp).' '.
+                escapeshellarg($tarTarget).' '.
+                escapeshellarg($jsonTmp).' '.
+                escapeshellarg($verified)
+            )
+        );
+        $failOut = [];
+        $failCode = 0;
+        exec($failCmd.' 2>/dev/null', $failOut, $failCode);
+        $this->assertNotSame(0, $failCode);
+        $this->assertFileDoesNotExist($tarTarget);
+
+        // Дополнительно моделируем ситуацию, когда архив остался под финальным именем при старом JSON.
+        file_put_contents($tarTarget, 'stale-incomplete-tar');
+        $checkIncompleteCmd = sprintf(
+            'bash -c %s',
+            escapeshellarg(
+                'source '.escapeshellarg($lib).'; '.
+                'is_deploy_release_published '.
+                escapeshellarg($artifacts).' '.
+                escapeshellarg($verified).' '.
+                escapeshellarg($newCommit)
+            )
+        );
+        $checkOut = [];
+        $checkCode = 0;
+        exec($checkIncompleteCmd, $checkOut, $checkCode);
+        $this->assertNotSame(0, $checkCode, 'Incomplete release with old JSON must not block retry');
+
+        // Повтор: очищаем неполный архив, заново загружаем .tmp и успешно завершаем публикацию пары.
+        $cleanupCmd = sprintf(
+            'bash -c %s',
+            escapeshellarg(
+                'set -e; '.
+                'source '.escapeshellarg($lib).'; '.
+                'cleanup_incomplete_deploy_release '.escapeshellarg($artifacts).' '.escapeshellarg($newCommit)
+            )
+        );
+        $cleanupOut = [];
+        $cleanupCode = 0;
+        exec($cleanupCmd, $cleanupOut, $cleanupCode);
+        $this->assertSame(0, $cleanupCode, implode("\n", $cleanupOut));
+
+        file_put_contents($tarTmp, 'valid-tar-content');
+        $retrySum = hash_file('sha256', $tarTmp);
+        file_put_contents($jsonTmp, json_encode([
+            'commit' => $newCommit,
+            'build_sha256' => $retrySum,
+            'verified_at' => '2026-12-02T12:05:00Z',
+        ], JSON_PRETTY_PRINT));
+
+        $retryCmd = sprintf(
+            'bash -c %s',
+            escapeshellarg(
+                'set -e; '.
+                'source '.escapeshellarg($lib).'; '.
+                'finalize_deploy_artifact_pair '.
+                escapeshellarg($tarTmp).' '.
+                escapeshellarg($tarTarget).' '.
+                escapeshellarg($jsonTmp).' '.
+                escapeshellarg($verified).'; '.
+                'is_deploy_release_published '.
+                escapeshellarg($artifacts).' '.
+                escapeshellarg($verified).' '.
+                escapeshellarg($newCommit)
+            )
+        );
+        $retryOut = [];
+        $retryCode = 0;
+        exec($retryCmd, $retryOut, $retryCode);
+        $this->assertSame(0, $retryCode, implode("\n", $retryOut));
+        $this->assertFileExists($tarTarget);
+        $verifiedData = json_decode((string) file_get_contents($verified), true);
+        $this->assertSame($newCommit, $verifiedData['commit'] ?? null);
+        $this->assertSame($retrySum, $verifiedData['build_sha256'] ?? null);
     }
 
     #[Test]
