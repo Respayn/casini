@@ -130,12 +130,15 @@ COMPOSER_ALLOW_SUPERUSER=1 "${PHP[@]}" "$(command -v composer)" install \
 
 sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force
 
-# Копируем релиз в www без .env и storage
+# Копируем релиз в www без .env и storage.
+# public/fonts и .env.bak* не удаляем: их может не быть в релизе.
 rsync -a --delete \
   --exclude '.env' \
+  --exclude '.env.bak*' \
   --exclude 'storage' \
   --exclude 'node_modules' \
   --exclude '.git' \
+  --exclude 'public/fonts' \
   "${RELEASE_DIR}/" "${WWW_DIR}/"
 
 mkdir -p "${WWW_DIR}/storage/app"

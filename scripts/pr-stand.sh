@@ -145,11 +145,20 @@ for line in Path("${TEST_APP_DIR}/.env").read_text().splitlines():
 take = [
     "APP_NAME", "APP_ENV", "APP_DEBUG", "LOG_CHANNEL",
     "DB_CONNECTION", "DB_HOST", "DB_PORT",
+    "SESSION_DRIVER", "SESSION_LIFETIME", "SESSION_ENCRYPT", "SESSION_PATH",
+    "CACHE_STORE", "CACHE_PREFIX", "FILESYSTEM_DISK",
+    "APP_LOCALE", "APP_FALLBACK_LOCALE", "APP_FAKER_LOCALE",
     "YANDEX_DIRECT_CLIENT_ID", "YANDEX_DIRECT_CLIENT_SECRET", "YANDEX_DIRECT_REDIRECT_URI",
     "YANDEX_METRIKA_CLIENT_ID", "YANDEX_METRIKA_CLIENT_SECRET", "YANDEX_METRIKA_REDIRECT_URI",
     "OAUTH_BRIDGE_SECRET",
+    "YANDEX_SMARTCAPTCHA_ENABLED", "YANDEX_SMARTCAPTCHA_CLIENT_KEY", "YANDEX_SMARTCAPTCHA_SERVER_KEY",
+    "GOOGLE_SHEETS_CLIENT_ID", "GOOGLE_SHEETS_CLIENT_SECRET", "GOOGLE_SHEETS_REDIRECT_URI",
+    "GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON",
+    "CALLIBRI_API_URL",
 ]
-out = {k: src_map[k] for k in take if k in src_map}
+# SESSION_DOMAIN / DB_URL / MAIL_* намеренно не берём
+forbidden = {"DB_URL", "SESSION_DOMAIN", "MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME", "MAIL_SCHEME"}
+out = {k: src_map[k] for k in take if k in src_map and k not in forbidden}
 out.update({
     "APP_URL": "https://${HOST}",
     "APP_KEY": """${APP_KEY}""",
@@ -161,12 +170,18 @@ out.update({
 text = "\n".join(f"{k}={v}" for k, v in out.items()) + "\n"
 if "DB_URL=" in text:
     raise SystemExit("DB_URL must not leak into stand .env")
+if "SESSION_DOMAIN=" in text:
+    raise SystemExit("SESSION_DOMAIN must not leak into stand .env")
 if "DB_DATABASE=${DB_NAME}" not in text:
     raise SystemExit("DB_DATABASE for stand is wrong")
 Path(".env").write_text(text)
 PY
   if grep -q '^DB_URL=' .env; then
     echo "ERROR: DB_URL попал в .env стенда" >&2
+    exit 1
+  fi
+  if grep -q '^SESSION_DOMAIN=' .env; then
+    echo "ERROR: SESSION_DOMAIN попал в .env стенда" >&2
     exit 1
   fi
   if ! grep -q "^DB_DATABASE=${DB_NAME}$" .env; then
@@ -183,7 +198,7 @@ if [[ "${ACTION}" == "up" ]]; then
   php artisan db:seed --class=PermissionSeeder --force || true
   php artisan db:seed --class=IntegrationSeeder --force || true
   # Админ admin / admin1234 без UserSeeder (там пароль 123123)
-  php artisan tinker --execute="
+  admin_out="$(php artisan tinker --execute="
 \$role = Spatie\\Permission\\Models\\Role::findOrCreate('admin', 'web');
 \$user = App\\Models\\User::query()->firstOrNew(['login' => 'admin']);
 \$user->email = \$user->email ?: 'admin@example.com';
@@ -195,7 +210,12 @@ if [[ "${ACTION}" == "up" ]]; then
 \$user->save();
 \$user->syncRoles(['admin']);
 echo 'admin_ok';
-" || true
+")"
+  if ! printf '%s' "${admin_out}" | grep -q 'admin_ok'; then
+    echo "ERROR: не удалось создать admin / admin1234 на стенде" >&2
+    printf '%s\n' "${admin_out}" >&2
+    exit 1
+  fi
 else
   php artisan migrate --force
 fi

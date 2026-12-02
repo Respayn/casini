@@ -29,6 +29,8 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('merge-base --is-ancestor', $script);
         $this->assertStringNotContainsString('git checkout "${COMMIT}"', $script);
         $this->assertStringContainsString('откат каталога релиза не возвращает схему базы', $script);
+        $this->assertStringContainsString("--exclude 'public/fonts'", $script);
+        $this->assertStringContainsString("--exclude '.env.bak*'", $script);
     }
 
     #[Test]
@@ -38,8 +40,15 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertIsString($script);
         $this->assertStringContainsString('listen 443 ssl', $script);
         $this->assertStringContainsString('DB_URL must not leak', $script);
+        $this->assertStringContainsString('SESSION_DOMAIN must not leak', $script);
+        $this->assertStringContainsString('YANDEX_SMARTCAPTCHA_ENABLED', $script);
+        $this->assertStringContainsString('GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON', $script);
+        $this->assertStringContainsString('CALLIBRI_API_URL', $script);
+        $this->assertStringContainsString('SESSION_DRIVER', $script);
         $this->assertStringNotContainsString('db:seed --class=UserSeeder', $script);
         $this->assertDoesNotMatchRegularExpression('/certbot[^\n]*\|\| true/', $script);
+        $this->assertStringContainsString('не удалось создать admin / admin1234', $script);
+        $this->assertDoesNotMatchRegularExpression('/echo \'admin_ok\';\s*"\s*\|\| true/', $script);
         $this->assertStringContainsString('admin1234', $script);
         $this->assertStringContainsString('curl -fsS -o /dev/null "https://${HOST}/login"', $script);
     }
@@ -55,6 +64,12 @@ class PrStandReleaseScriptsTest extends TestCase
             'DB_HOST=127.0.0.1',
             'DB_PORT=3306',
             'DB_DATABASE=casini',
+            'SESSION_DRIVER=database',
+            'SESSION_LIFETIME=120',
+            'SESSION_DOMAIN=.casini.ru',
+            'CACHE_STORE=database',
+            'FILESYSTEM_DISK=local',
+            'APP_LOCALE=ru',
             'YANDEX_DIRECT_CLIENT_ID=direct-id',
             'YANDEX_DIRECT_CLIENT_SECRET=direct-secret',
             'YANDEX_DIRECT_REDIRECT_URI=https://test.casini.ru/yandex-direct/callback',
@@ -62,7 +77,9 @@ class PrStandReleaseScriptsTest extends TestCase
             'YANDEX_METRIKA_CLIENT_SECRET=metrika-secret',
             'YANDEX_METRIKA_REDIRECT_URI=https://test.casini.ru/yandex-metrika/callback',
             'OAUTH_BRIDGE_SECRET=bridge-secret',
-            'SESSION_DOMAIN=.casini.ru',
+            'YANDEX_SMARTCAPTCHA_ENABLED=true',
+            'GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON=/var/www/key.json',
+            'CALLIBRI_API_URL=https://api.callibri.ru/',
             'MAIL_HOST=smtp.example',
         ])."\n");
 
@@ -79,11 +96,19 @@ for line in Path("{$tmp}/test.env").read_text().splitlines():
 take = [
     "APP_NAME", "APP_ENV", "APP_DEBUG", "LOG_CHANNEL",
     "DB_CONNECTION", "DB_HOST", "DB_PORT",
+    "SESSION_DRIVER", "SESSION_LIFETIME", "SESSION_ENCRYPT", "SESSION_PATH",
+    "CACHE_STORE", "CACHE_PREFIX", "FILESYSTEM_DISK",
+    "APP_LOCALE", "APP_FALLBACK_LOCALE", "APP_FAKER_LOCALE",
     "YANDEX_DIRECT_CLIENT_ID", "YANDEX_DIRECT_CLIENT_SECRET", "YANDEX_DIRECT_REDIRECT_URI",
     "YANDEX_METRIKA_CLIENT_ID", "YANDEX_METRIKA_CLIENT_SECRET", "YANDEX_METRIKA_REDIRECT_URI",
     "OAUTH_BRIDGE_SECRET",
+    "YANDEX_SMARTCAPTCHA_ENABLED", "YANDEX_SMARTCAPTCHA_CLIENT_KEY", "YANDEX_SMARTCAPTCHA_SERVER_KEY",
+    "GOOGLE_SHEETS_CLIENT_ID", "GOOGLE_SHEETS_CLIENT_SECRET", "GOOGLE_SHEETS_REDIRECT_URI",
+    "GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON",
+    "CALLIBRI_API_URL",
 ]
-out = {k: src_map[k] for k in take if k in src_map}
+forbidden = {"DB_URL", "SESSION_DOMAIN", "MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME", "MAIL_SCHEME"}
+out = {k: src_map[k] for k in take if k in src_map and k not in forbidden}
 out.update({
     "APP_URL": "https://pr9.test.casini.ru",
     "APP_KEY": "base64:test",
@@ -96,6 +121,8 @@ text = "\\n".join(f"{k}={v}" for k, v in out.items()) + "\\n"
 assert "DB_URL=" not in text
 assert "SESSION_DOMAIN=" not in text
 assert "MAIL_HOST=" not in text
+assert "SESSION_DRIVER=database" in text
+assert "CALLIBRI_API_URL=" in text
 assert f"DB_DATABASE={$dbName}" in text
 Path("{$standEnv}").write_text(text)
 PY;
@@ -106,7 +133,11 @@ PY;
         $text = file_get_contents($standEnv);
         $this->assertIsString($text);
         $this->assertStringNotContainsString('DB_URL=', $text);
+        $this->assertStringNotContainsString('SESSION_DOMAIN=', $text);
         $this->assertStringContainsString('DB_DATABASE=casini_pr_9', $text);
+        $this->assertStringContainsString('SESSION_DRIVER=database', $text);
+        $this->assertStringContainsString('YANDEX_SMARTCAPTCHA_ENABLED=true', $text);
+        $this->assertStringContainsString('CALLIBRI_API_URL=https://api.callibri.ru/', $text);
         $this->assertStringContainsString('YANDEX_DIRECT_REDIRECT_URI=https://test.casini.ru/yandex-direct/callback', $text);
     }
 }

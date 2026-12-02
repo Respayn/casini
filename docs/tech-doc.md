@@ -1065,7 +1065,7 @@ DNS: одна A-запись `*.test.casini.ru` → `193.107.239.233` (в пан
 
 Сборка test: `deploy-master-to-test.sh` берёт фронт из временного `git worktree` точного SHA `origin/master`, текущую ветку разработчика не переключает.
 
-Стенд `pr-stand.sh`: свой короткий `.env` (адрес стенда, новый `APP_KEY`, БД `casini_pr_N`, `QUEUE_CONNECTION=sync`, ключи Директа/Метрики, `OAUTH_BRIDGE_SECRET`). `DB_URL`, почту, `SESSION_DOMAIN` и чужой `APP_KEY` не копирует. Вход: `admin` / `admin1234` без `UserSeeder`. При `update` с уже выпущенным сертификатом Nginx сразу на 443; Certbot только если сертификата ещё нет, ошибка Certbot = ошибка скрипта.
+Стенд `pr-stand.sh`: свой `.env` собирает скрипт, целиком с test не копирует. Берёт адрес стенда, новый `APP_KEY`, БД `casini_pr_N`, `QUEUE_CONNECTION=sync`, ключи Директа/Метрики, `OAUTH_BRIDGE_SECRET`, сессию (`SESSION_DRIVER` / `SESSION_LIFETIME` и соседние без `SESSION_DOMAIN`), кэш, диск, язык, капчу, Google Таблицы, Callibri. Никогда не берёт `DB_URL`, почту, `SESSION_DOMAIN` и чужой `APP_KEY`. Вход: `admin` / `admin1234` без `UserSeeder`; если админ не создался, скрипт останавливается. При `update` с уже выпущенным сертификатом Nginx сразу на 443; Certbot только если сертификата ещё нет, ошибка Certbot = ошибка скрипта.
 
 ### Дверь OAuth для стендов (Директ / Метрика)
 
