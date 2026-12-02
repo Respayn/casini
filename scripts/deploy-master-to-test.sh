@@ -5,6 +5,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=lib/deploy-verified-artifact.sh
+source "${ROOT_DIR}/scripts/lib/deploy-verified-artifact.sh"
+
 STAGING_HOST="${STAGING_HOST:-root@193.107.239.233}"
 APP_DIR="${APP_DIR:-/var/www/casini}"
 BRANCH="${BRANCH:-master}"
@@ -44,6 +47,8 @@ git -C "${ROOT_DIR}" worktree add --detach "${BUILD_WT}" "${COMMIT}"
 echo "==> Сборка фронта из worktree SHA"
 (
   cd "${BUILD_WT}"
+  # Livewire подключается из vendor/…/livewire.esm; без composer сборка Vite падает.
+  COMPOSER_ALLOW_SUPERUSER=1 composer install --no-interaction --prefer-dist --no-progress
   npm ci
   npm run build
 )
@@ -94,23 +99,26 @@ ssh "${STAGING_HOST}" "cd ${APP_DIR} && bash scripts/staging-smoke.sh"
 
 echo "==> Проверенный артефакт фронта (после smoke)"
 ARTIFACT_DIR="${BUILD_WT}/.deploy-artifact"
-mkdir -p "${ARTIFACT_DIR}"
-tar -C "${BUILD_WT}/public/build" -czf "${ARTIFACT_DIR}/build.tar.gz" .
-CHECKSUM="$(shasum -a 256 "${ARTIFACT_DIR}/build.tar.gz" | awk '{print $1}')"
-cat > "${ARTIFACT_DIR}/deploy-verified.json" <<JSON
-{
-  "commit": "${COMMIT}",
-  "build_sha256": "${CHECKSUM}",
-  "verified_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-}
-JSON
-
+LOCAL_ARTIFACTS="${ARTIFACT_DIR}/artifacts"
+mkdir -p "${LOCAL_ARTIFACTS}"
 ssh "${STAGING_HOST}" "mkdir -p ${APP_DIR}/storage/app/deploy-artifacts"
-# Не перезаписываем уже сохранённый архив этого SHA
+
+# Паспорт должен описывать архив, который останется на диске.
 if ssh "${STAGING_HOST}" "test -f ${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"; then
   echo "artifact for ${SHORT} already kept"
-else
-  scp -q "${ARTIFACT_DIR}/build.tar.gz" "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"
+  scp -q "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz" \
+    "${LOCAL_ARTIFACTS}/${COMMIT}.tar.gz"
+fi
+
+CHECKSUM="$(publish_deploy_verified_artifact \
+  "${BUILD_WT}/public/build" \
+  "${LOCAL_ARTIFACTS}" \
+  "${COMMIT}" \
+  "${ARTIFACT_DIR}/deploy-verified.json")"
+
+if ! ssh "${STAGING_HOST}" "test -f ${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"; then
+  scp -q "${LOCAL_ARTIFACTS}/${COMMIT}.tar.gz" \
+    "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"
 fi
 scp -q "${ARTIFACT_DIR}/deploy-verified.json" "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-verified.json"
 ssh "${STAGING_HOST}" "chown -R www-data:www-data ${APP_DIR}/storage/app/deploy-verified.json ${APP_DIR}/storage/app/deploy-artifacts"

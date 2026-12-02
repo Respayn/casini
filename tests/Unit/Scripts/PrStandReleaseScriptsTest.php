@@ -16,6 +16,102 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('deploy-verified.json', $script);
         $this->assertStringContainsString('deploy-artifacts', $script);
         $this->assertStringContainsString('BUILD_WT', $script);
+        $this->assertStringContainsString('deploy-verified-artifact.sh', $script);
+        $this->assertStringContainsString('publish_deploy_verified_artifact', $script);
+
+        $composerPos = strpos($script, 'composer install');
+        $npmBuildPos = strpos($script, 'npm run build');
+        $this->assertNotFalse($composerPos);
+        $this->assertNotFalse($npmBuildPos);
+        $this->assertLessThan(
+            $npmBuildPos,
+            $composerPos,
+            'composer install must run before npm run build in the worktree'
+        );
+    }
+
+    #[Test]
+    public function test_republish_same_sha_keeps_stored_archive_checksum(): void
+    {
+        $lib = base_path('scripts/lib/deploy-verified-artifact.sh');
+        $this->assertFileExists($lib);
+
+        $root = sys_get_temp_dir().'/casini-verified-'.uniqid('', true);
+        $build = $root.'/build';
+        $artifacts = $root.'/artifacts';
+        $verified = $root.'/deploy-verified.json';
+        mkdir($build, 0777, true);
+        file_put_contents($build.'/app.js', "console.log('casini');\n");
+        file_put_contents($build.'/manifest.json', "{\"app.js\":\"/build/app.js\"}\n");
+
+        $commit = str_repeat('a', 40);
+
+        $firstCmd = sprintf(
+            'bash -c %s',
+            escapeshellarg(
+                'source '.escapeshellarg($lib).'; '.
+                'publish_deploy_verified_artifact '.
+                escapeshellarg($build).' '.
+                escapeshellarg($artifacts).' '.
+                escapeshellarg($commit).' '.
+                escapeshellarg($verified)
+            )
+        );
+        $firstOut = [];
+        $firstCode = 0;
+        exec($firstCmd, $firstOut, $firstCode);
+        $this->assertSame(0, $firstCode, implode("\n", $firstOut));
+        $firstSum = trim(implode("\n", $firstOut));
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $firstSum);
+
+        $kept = $artifacts.'/'.$commit.'.tar.gz';
+        $this->assertFileExists($kept);
+        $this->assertFileExists($verified);
+        $firstJson = json_decode((string) file_get_contents($verified), true);
+        $this->assertIsArray($firstJson);
+        $this->assertSame($commit, $firstJson['commit'] ?? null);
+        $this->assertSame($firstSum, $firstJson['build_sha256'] ?? null);
+
+        // Две упаковки одних файлов дают разные суммы (время в tar).
+        $altTar = $root.'/alt.tar.gz';
+        $packCmd = sprintf(
+            'bash -c %s',
+            escapeshellarg(
+                'source '.escapeshellarg($lib).'; '.
+                'sleep 1; '.
+                'pack_build_tar '.escapeshellarg($build).' '.escapeshellarg($altTar)
+            )
+        );
+        $packOut = [];
+        $packCode = 0;
+        exec($packCmd, $packOut, $packCode);
+        $this->assertSame(0, $packCode, implode("\n", $packOut));
+        $altSum = hash_file('sha256', $altTar);
+        $this->assertIsString($altSum);
+        $this->assertNotSame($firstSum, $altSum, 'two tars of the same files should differ by metadata');
+
+        $secondCmd = sprintf(
+            'bash -c %s',
+            escapeshellarg(
+                'source '.escapeshellarg($lib).'; '.
+                'publish_deploy_verified_artifact '.
+                escapeshellarg($build).' '.
+                escapeshellarg($artifacts).' '.
+                escapeshellarg($commit).' '.
+                escapeshellarg($verified)
+            )
+        );
+        $secondOut = [];
+        $secondCode = 0;
+        exec($secondCmd, $secondOut, $secondCode);
+        $this->assertSame(0, $secondCode, implode("\n", $secondOut));
+        $secondSum = trim(implode("\n", $secondOut));
+        $this->assertSame($firstSum, $secondSum);
+
+        $secondJson = json_decode((string) file_get_contents($verified), true);
+        $this->assertIsArray($secondJson);
+        $this->assertSame($firstSum, $secondJson['build_sha256'] ?? null);
+        $this->assertSame($firstSum, hash_file('sha256', $kept));
     }
 
     #[Test]
