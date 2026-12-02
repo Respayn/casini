@@ -33,12 +33,6 @@ set -euo pipefail
 MIN_FREE_MB="$1"
 LOCK_DIR="$2"
 RUN_ID="$3"
-if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
-  HOLDER="$(cat "${LOCK_DIR}/run_id" 2>/dev/null || echo 'unknown')"
-  echo "ERROR: выкладка на test уже выполняется другим запуском (lock=${LOCK_DIR}, run_id=${HOLDER})" >&2
-  exit 1
-fi
-printf '%s\n' "${RUN_ID}" > "${LOCK_DIR}/run_id"
 AVAIL_KB="$(df -Pk / | awk 'NR==2{print $4}')"
 AVAIL_MB=$((AVAIL_KB / 1024))
 echo "free=${AVAIL_MB}MB"
@@ -46,6 +40,12 @@ if (( AVAIL_MB < MIN_FREE_MB )); then
   echo "ERROR: мало места на диске (нужно >= ${MIN_FREE_MB}MB)" >&2
   exit 1
 fi
+if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
+  HOLDER="$(cat "${LOCK_DIR}/run_id" 2>/dev/null || echo 'unknown')"
+  echo "ERROR: выкладка на test уже выполняется другим запуском (lock=${LOCK_DIR}, run_id=${HOLDER})" >&2
+  exit 1
+fi
+printf '%s\n' "${RUN_ID}" > "${LOCK_DIR}/run_id"
 REMOTE
 LOCK_HELD=1
 

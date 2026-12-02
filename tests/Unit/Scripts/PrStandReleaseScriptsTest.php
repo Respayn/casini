@@ -58,6 +58,11 @@ class PrStandReleaseScriptsTest extends TestCase
         );
         $this->assertStringContainsString('RUN_ID', $script);
         $this->assertStringContainsString('LOCK_DIR', $script);
+        $diskCheckPos = strpos($script, 'AVAIL_MB < MIN_FREE_MB');
+        $mkdirLockPos = strpos($script, 'mkdir "${LOCK_DIR}"');
+        $this->assertNotFalse($diskCheckPos);
+        $this->assertNotFalse($mkdirLockPos);
+        $this->assertLessThan($mkdirLockPos, $diskCheckPos, 'disk check must run before acquiring lock');
         $this->assertStringContainsString('.tar.gz.tmp', $script);
         $this->assertStringContainsString('deploy-verified.${COMMIT}.${RUN_ID}.json.tmp', $script);
         $this->assertStringContainsString('PUBLISH_RC', $script);
@@ -332,6 +337,10 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('mv -Tf', $script);
         $this->assertStringContainsString('rollback_prod_release', $script);
         $this->assertStringContainsString('migrate --pretend', $script);
+        $this->assertStringNotContainsString('migrate --pretend --force 2>&1 || true', $script);
+        $this->assertStringContainsString('public/storage', $script);
+        $this->assertStringContainsString('deploy-smoke-probe.txt', $script);
+        $this->assertStringContainsString('deploy-prev-commit.txt', $script);
         $this->assertStringContainsString('повторная выкладка того же коммита запрещена', $script);
         $this->assertStringContainsString('deploy-commit.txt', $script);
         $this->assertStringContainsString('deploy-smoke-verified.txt', $script);
@@ -345,9 +354,7 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('listen 443 ssl', $script);
         $this->assertStringContainsString('DB_URL must not leak', $script);
         $this->assertStringContainsString('SESSION_DOMAIN must not leak', $script);
-        $this->assertStringContainsString('YANDEX_SMARTCAPTCHA_ENABLED', $script);
         $this->assertStringNotContainsString('GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON', $script);
-        $this->assertStringContainsString('CALLIBRI_API_URL', $script);
         $this->assertStringContainsString('SESSION_DRIVER', $script);
         $this->assertStringNotContainsString('db:seed --class=UserSeeder', $script);
         $this->assertDoesNotMatchRegularExpression('/certbot[^\n]*\|\| true/', $script);
@@ -357,6 +364,9 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('sudo -u "${STAND_USER}"', $script);
         $this->assertStringContainsString('open_basedir', $script);
         $this->assertStringContainsString('auth_basic', $script);
+        $this->assertStringContainsString('PR_STAND_ENV_TEMPLATE', $script);
+        $this->assertStringContainsString('AUTH_CRED_FILE', $script);
+        $this->assertStringContainsString('HTTP_CODE}" != "200"', $script);
         $this->assertStringContainsString('userdel "${STAND_USER}"', $script);
         $this->assertStringContainsString('composer install', $script);
         $buildPos = strpos($script, 'rsync -az --delete "${BUILD_WT}/public/build/"');

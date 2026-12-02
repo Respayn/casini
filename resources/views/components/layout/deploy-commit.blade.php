@@ -1,5 +1,7 @@
 @php
-    $deployCommitPath = storage_path('app/deploy-commit.txt');
+    $releaseCommitPath = base_path('deploy-commit.txt');
+    $storageCommitPath = storage_path('app/deploy-commit.txt');
+    $deployCommitPath = is_readable($releaseCommitPath) ? $releaseCommitPath : $storageCommitPath;
     $deployCommit = is_readable($deployCommitPath)
         ? trim((string) file_get_contents($deployCommitPath))
         : '';

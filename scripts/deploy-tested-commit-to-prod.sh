@@ -127,7 +127,7 @@ PROD_PHP_INI="$8"
 ALLOW_DESTRUCTIVE="$9"
 PHP=("${PROD_PHP}" -c "${PROD_PHP_INI}")
 
-mkdir -p "${SHARED_DIR}/storage" "${SHARED_DIR}/public"
+mkdir -p "${SHARED_DIR}/storage/app/public" "${SHARED_DIR}/public"
 
 # Однократная миграция обычной папки www в symlink-структуру shared/ + releases/
 if [[ -d "${WWW_DIR}" && ! -L "${WWW_DIR}" ]]; then
@@ -154,6 +154,7 @@ if [[ -e "${RELEASE_DIR}/storage" && ! -L "${RELEASE_DIR}/storage" ]]; then
   rm -rf "${RELEASE_DIR}/storage"
 fi
 ln -sfn "${SHARED_DIR}/storage" "${RELEASE_DIR}/storage"
+ln -sfn "${SHARED_DIR}/storage/app/public" "${RELEASE_DIR}/public/storage"
 if [[ -d "${SHARED_DIR}/public/fonts" ]]; then
   rm -rf "${RELEASE_DIR}/public/fonts"
   ln -sfn "${SHARED_DIR}/public/fonts" "${RELEASE_DIR}/public/fonts"
@@ -165,8 +166,12 @@ COMPOSER_ALLOW_SUPERUSER=1 "${PHP[@]}" "$(command -v composer)" install \
   --no-interaction
 
 # Проверка совместимости миграций до их применения
-PRETEND_OUT="$(sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --pretend --force 2>&1 || true)"
-if [[ "${ALLOW_DESTRUCTIVE}" != "1" ]] && printf '%s' "${PRETEND_OUT}" | grep -qiE '\b(drop\s+table|drop\s+column|rename\s+column|drop\s+index)\b'; then
+if ! PRETEND_OUT="$(sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --pretend --force 2>&1)"; then
+  echo "ERROR: ошибка предварительной проверки миграций (migrate --pretend)" >&2
+  printf '%s\n' "${PRETEND_OUT}" >&2
+  exit 1
+fi
+if [[ "${ALLOW_DESTRUCTIVE}" != "1" ]] && printf '%s' "${PRETEND_OUT}" | grep -qiE '\b(drop\s+(table|column|index|foreign)|rename\s+(table|to|column)|change\s+column|modify\s+column|alter\s+column)\b'; then
   echo "ERROR: обнаружены потенциально несовместимые для отката миграции (задайте ALLOW_DESTRUCTIVE_MIGRATIONS=1 после проверки)" >&2
   printf '%s\n' "${PRETEND_OUT}" >&2
   exit 1
@@ -174,7 +179,14 @@ fi
 
 sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force
 
-mkdir -p "${SHARED_DIR}/storage/app"
+mkdir -p "${SHARED_DIR}/storage/app/public"
+printf 'ok\n' > "${SHARED_DIR}/storage/app/public/deploy-smoke-probe.txt"
+PREV_COMMIT=""
+if [[ -f "${SHARED_DIR}/storage/app/deploy-commit.txt" ]]; then
+  PREV_COMMIT="$(tr -d '[:space:]' < "${SHARED_DIR}/storage/app/deploy-commit.txt")"
+fi
+printf '%s\n' "${PREV_COMMIT}" > "${SHARED_DIR}/storage/app/deploy-prev-commit.txt"
+printf '%s\n' "${COMMIT}" > "${RELEASE_DIR}/deploy-commit.txt"
 printf '%s\n' "${COMMIT}" > "${SHARED_DIR}/storage/app/deploy-commit.txt"
 
 chown -R "${WEB_USER}:${WEB_USER}" "${RELEASE_DIR}/bootstrap/cache" "${RELEASE_DIR}/public/build" "${SHARED_DIR}/storage"
@@ -207,6 +219,11 @@ PREV_RELEASE="$(tr -d '[:space:]' < "${SHARED_DIR}/storage/app/deploy-prev-relea
 if [[ -n "${PREV_RELEASE}" && -d "${PREV_RELEASE}" ]]; then
   ln -sfn "${PREV_RELEASE}" "${WWW_DIR}.next"
   mv -Tf "${WWW_DIR}.next" "${WWW_DIR}"
+  if [[ -f "${PREV_RELEASE}/deploy-commit.txt" ]]; then
+    cp -f "${PREV_RELEASE}/deploy-commit.txt" "${SHARED_DIR}/storage/app/deploy-commit.txt"
+  elif [[ -f "${SHARED_DIR}/storage/app/deploy-prev-commit.txt" ]]; then
+    cp -f "${SHARED_DIR}/storage/app/deploy-prev-commit.txt" "${SHARED_DIR}/storage/app/deploy-commit.txt"
+  fi
   sudo -u "${WEB_USER}" "${PROD_PHP}" -c "${PROD_PHP_INI}" "${WWW_DIR}/artisan" optimize:clear || true
   echo "ROLLBACK_OK ${PREV_RELEASE}" >&2
 else
@@ -215,7 +232,7 @@ fi
 ROLLBACK
 }
 
-echo "==> Smoke login + бейдж SHA"
+echo "==> Smoke login + бейдж SHA + /storage"
 if ! curl -fsS -o /dev/null -w "login_http=%{http_code}\n" "https://casini.ru/login"; then
   rollback_prod_release
   exit 1
@@ -223,6 +240,11 @@ fi
 SHOWN="$(curl -fsS https://casini.ru/login | grep -oE "${SHORT}" | head -1 || true)"
 if [[ "${SHOWN}" != "${SHORT}" ]]; then
   echo "ERROR: на сайте не виден ожидаемый SHA ${SHORT}" >&2
+  rollback_prod_release
+  exit 1
+fi
+if ! curl -fsS -o /dev/null "https://casini.ru/storage/deploy-smoke-probe.txt"; then
+  echo "ERROR: /storage/deploy-smoke-probe.txt недоступен на сайте" >&2
   rollback_prod_release
   exit 1
 fi

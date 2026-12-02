@@ -13,6 +13,7 @@ PR_NUMBER="${2:-}"
 MIN_FREE_MB="${MIN_FREE_MB:-800}"
 BASE_DOMAIN="${BASE_DOMAIN:-test.casini.ru}"
 TEST_APP_DIR="${TEST_APP_DIR:-/var/www/casini}"
+PR_STAND_ENV_TEMPLATE="${PR_STAND_ENV_TEMPLATE:-/etc/casini/pr-stand.env}"
 BUILD_WT=""
 
 cleanup() {
@@ -38,6 +39,7 @@ FPM_POOL="/etc/php/8.3/fpm/pool.d/casini-pr-${PR_NUMBER}.conf"
 FPM_SOCK="/run/php/php8.3-fpm-pr-${PR_NUMBER}.sock"
 NGINX_SITE="/etc/nginx/sites-available/${HOST}"
 AUTH_HTPASSWD="/etc/nginx/casini-pr-auth-${PR_NUMBER}.htpasswd"
+AUTH_CRED_FILE="/etc/nginx/casini-pr-auth-${PR_NUMBER}.cred"
 
 require_disk() {
   ssh "${STAGING_HOST}" bash -s -- "${MIN_FREE_MB}" <<'REMOTE'
@@ -59,7 +61,7 @@ resolve_branch() {
 case "${ACTION}" in
   down)
     echo "==> Удаляем стенд ${HOST}"
-    ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${HOST}" "${DB_NAME}" "${NGINX_SITE}" "${STAND_USER}" "${FPM_POOL}" "${AUTH_HTPASSWD}" <<'REMOTE'
+    ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${HOST}" "${DB_NAME}" "${NGINX_SITE}" "${STAND_USER}" "${FPM_POOL}" "${AUTH_HTPASSWD}" "${AUTH_CRED_FILE}" <<'REMOTE'
 set -euo pipefail
 APP_DIR="$1"
 HOST="$2"
@@ -68,8 +70,9 @@ NGINX_SITE="$4"
 STAND_USER="$5"
 FPM_POOL="$6"
 AUTH_HTPASSWD="$7"
+AUTH_CRED_FILE="$8"
 rm -f "/etc/nginx/sites-enabled/${HOST}"
-rm -f "${NGINX_SITE}" "${AUTH_HTPASSWD}" "${FPM_POOL}"
+rm -f "${NGINX_SITE}" "${AUTH_HTPASSWD}" "${AUTH_CRED_FILE}" "${FPM_POOL}"
 systemctl reload php8.3-fpm || true
 nginx -t && systemctl reload nginx
 if [[ -d "${APP_DIR}" ]]; then
@@ -109,7 +112,7 @@ git -C "${ROOT_DIR}" worktree add --detach "${BUILD_WT}" "${COMMIT}"
 
 echo "==> Поднимаем/обновляем стенд на сервере (изоляция под ${STAND_USER})"
 ssh "${STAGING_HOST}" bash -s -- \
-  "${APP_DIR}" "${HOST}" "${DB_NAME}" "${TEST_APP_DIR}" "${BRANCH}" "${COMMIT}" "${ACTION}" "${NGINX_SITE}" "${STAND_USER}" "${FPM_POOL}" "${FPM_SOCK}" "${AUTH_HTPASSWD}" \
+  "${APP_DIR}" "${HOST}" "${DB_NAME}" "${TEST_APP_DIR}" "${BRANCH}" "${COMMIT}" "${ACTION}" "${NGINX_SITE}" "${STAND_USER}" "${FPM_POOL}" "${FPM_SOCK}" "${AUTH_HTPASSWD}" "${PR_NUMBER}" "${PR_STAND_ENV_TEMPLATE}" "${AUTH_CRED_FILE}" \
   <<'REMOTE'
 set -euo pipefail
 APP_DIR="$1"
@@ -124,6 +127,9 @@ STAND_USER="$9"
 FPM_POOL="${10}"
 FPM_SOCK="${11}"
 AUTH_HTPASSWD="${12}"
+PR_NUMBER="${13}"
+PR_STAND_ENV_TEMPLATE="${14}"
+AUTH_CRED_FILE="${15}"
 REPO_URL="$(git -C "${TEST_APP_DIR}" remote get-url origin)"
 
 if [[ ! -f "${TEST_APP_DIR}/.env" ]]; then
@@ -182,16 +188,18 @@ take = [
     "SESSION_DRIVER", "SESSION_LIFETIME", "SESSION_ENCRYPT", "SESSION_PATH",
     "CACHE_STORE", "CACHE_PREFIX", "FILESYSTEM_DISK",
     "APP_LOCALE", "APP_FALLBACK_LOCALE", "APP_FAKER_LOCALE",
-    "YANDEX_DIRECT_CLIENT_ID", "YANDEX_DIRECT_CLIENT_SECRET", "YANDEX_DIRECT_REDIRECT_URI",
-    "YANDEX_METRIKA_CLIENT_ID", "YANDEX_METRIKA_CLIENT_SECRET", "YANDEX_METRIKA_REDIRECT_URI",
-    "OAUTH_BRIDGE_SECRET",
-    "YANDEX_SMARTCAPTCHA_ENABLED", "YANDEX_SMARTCAPTCHA_CLIENT_KEY", "YANDEX_SMARTCAPTCHA_SERVER_KEY",
-    "GOOGLE_SHEETS_CLIENT_ID", "GOOGLE_SHEETS_CLIENT_SECRET", "GOOGLE_SHEETS_REDIRECT_URI",
-    "CALLIBRI_API_URL",
 ]
-# SESSION_DOMAIN / DB_URL / MAIL_* и пути к секретам общего staging намеренно не берём
+# SESSION_DOMAIN / DB_URL / MAIL_* и секреты интеграций общего staging намеренно не берём
 forbidden = {"DB_URL", "SESSION_DOMAIN", "MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME", "MAIL_SCHEME"}
 out = {k: src_map[k] for k in take if k in src_map and k not in forbidden}
+tpl_path = Path("${PR_STAND_ENV_TEMPLATE}")
+if tpl_path.is_file():
+    for line in tpl_path.read_text().splitlines():
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        if k not in forbidden:
+            out[k] = v
 out.update({
     "APP_URL": "https://${HOST}",
     "APP_KEY": """${APP_KEY}""",
@@ -301,6 +309,8 @@ with open(path, "w", encoding="utf-8") as fh:
 PY
   chmod 640 "${AUTH_HTPASSWD}"
   chown root:www-data "${AUTH_HTPASSWD}"
+  printf 'team:%s\n' "${BASIC_AUTH_PASS}" > "${AUTH_CRED_FILE}"
+  chmod 600 "${AUTH_CRED_FILE}"
 fi
 
 CERT_LIVE="/etc/letsencrypt/live/${HOST}"
@@ -417,13 +427,15 @@ echo "==> public/build"
 rsync -az --delete "${BUILD_WT}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
 ssh "${STAGING_HOST}" "chown -R ${STAND_USER}:www-data ${APP_DIR}/public/build"
 
-echo "==> проверка страницы входа после сборки (без auth ожидаем 401)"
-ssh "${STAGING_HOST}" bash -s -- "${HOST}" <<'REMOTE'
+echo "==> проверка страницы входа после сборки (HTTP 200 с Basic Auth)"
+ssh "${STAGING_HOST}" bash -s -- "${HOST}" "${AUTH_CRED_FILE}" <<'REMOTE'
 set -euo pipefail
 HOST="$1"
-HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' "https://${HOST}/login")"
-if [[ "${HTTP_CODE}" != "401" && "${HTTP_CODE}" != "200" ]]; then
-  echo "ERROR: неожиданный HTTP ${HTTP_CODE} для https://${HOST}/login" >&2
+AUTH_CRED_FILE="$2"
+CRED="$(tr -d '\r\n' < "${AUTH_CRED_FILE}")"
+HTTP_CODE="$(curl -fsS -u "${CRED}" -o /dev/null -w '%{http_code}' "https://${HOST}/login")"
+if [[ "${HTTP_CODE}" != "200" ]]; then
+  echo "ERROR: ожидался HTTP 200 для https://${HOST}/login, получен ${HTTP_CODE}" >&2
   exit 1
 fi
 echo "LOGIN_OK ${HOST} (http=${HTTP_CODE})"
