@@ -15,8 +15,16 @@ BASE_DOMAIN="${BASE_DOMAIN:-test.casini.ru}"
 TEST_APP_DIR="${TEST_APP_DIR:-/var/www/casini}"
 PR_STAND_ENV_TEMPLATE="${PR_STAND_ENV_TEMPLATE:-/etc/casini/pr-stand.env}"
 BUILD_WT=""
+SRC_TAR=""
+BUILD_TAR=""
 
 cleanup() {
+  if [[ -n "${SRC_TAR}" && -f "${SRC_TAR}" ]]; then
+    rm -f "${SRC_TAR}"
+  fi
+  if [[ -n "${BUILD_TAR}" && -f "${BUILD_TAR}" ]]; then
+    rm -f "${BUILD_TAR}"
+  fi
   if [[ -n "${BUILD_WT}" && -d "${BUILD_WT}" ]]; then
     git -C "${ROOT_DIR}" worktree remove --force "${BUILD_WT}" >/dev/null 2>&1 || rm -rf "${BUILD_WT}"
   fi
@@ -124,13 +132,33 @@ chmod 750 "${APP_DIR}"
 REMOTE
 
 echo "==> Доставка кода ${COMMIT:0:7} на стенд от имени ${STAND_USER}"
-git -C "${BUILD_WT}" archive --format=tar "${COMMIT}" | ssh "${STAGING_HOST}" "sudo -H -u '${STAND_USER}' /bin/bash -s -- '${APP_DIR}'" <<'SYNC_CODE'
+SRC_TAR="$(mktemp "${TMPDIR:-/tmp}/casini-pr-src.XXXXXX.tar")"
+git -C "${BUILD_WT}" archive --format=tar "${COMMIT}" -o "${SRC_TAR}"
+REMOTE_SRC_TAR="$(ssh "${STAGING_HOST}" "mktemp /tmp/casini-pr-${PR_NUMBER}-src.XXXXXX.tar")"
+if ! scp -q "${SRC_TAR}" "${STAGING_HOST}:${REMOTE_SRC_TAR}"; then
+  ssh "${STAGING_HOST}" "rm -f '${REMOTE_SRC_TAR}'" >/dev/null 2>&1 || true
+  echo "ERROR: не удалось загрузить архив кода на сервер" >&2
+  exit 1
+fi
+
+ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${STAND_USER}" "${REMOTE_SRC_TAR}" <<'SYNC_CODE'
 set -euo pipefail
 APP_DIR="$1"
+STAND_USER="$2"
+REMOTE_SRC_TAR="$3"
+trap 'rm -f "${REMOTE_SRC_TAR}"' EXIT
+chown "${STAND_USER}:${STAND_USER}" "${REMOTE_SRC_TAR}"
+chmod 600 "${REMOTE_SRC_TAR}"
+
+sudo -H -u "${STAND_USER}" /bin/bash -s -- "${APP_DIR}" "${REMOTE_SRC_TAR}" <<'USER_SYNC'
+set -euo pipefail
+APP_DIR="$1"
+REMOTE_SRC_TAR="$2"
 TMP_SYNC="${APP_DIR}/.sync-tmp.$$"
+trap 'rm -rf "${TMP_SYNC}"' EXIT
 rm -rf "${TMP_SYNC}"
 mkdir -p "${TMP_SYNC}"
-tar -xf - -C "${TMP_SYNC}"
+tar -xf "${REMOTE_SRC_TAR}" -C "${TMP_SYNC}"
 rsync -a --delete \
   --exclude='.env' \
   --exclude='storage' \
@@ -138,7 +166,11 @@ rsync -a --delete \
   --exclude='public/build' \
   --exclude=".sync-tmp.$$" \
   "${TMP_SYNC}/" "${APP_DIR}/"
-rm -rf "${TMP_SYNC}"
+if [[ ! -f "${APP_DIR}/artisan" || ! -f "${APP_DIR}/composer.json" ]]; then
+  echo "ERROR: после распаковки кода отсутствуют artisan или composer.json в ${APP_DIR}" >&2
+  exit 1
+fi
+USER_SYNC
 SYNC_CODE
 
 echo "==> Поднимаем/обновляем стенд на сервере (изоляция под ${STAND_USER})"
@@ -224,23 +256,30 @@ if ! sudo -H -u "${STAND_USER}" test -f "${APP_DIR}/.env"; then
 fi
 
 # Свой короткий .env стенда собирает сам STAND_USER (без DB_URL / почты / SESSION_DOMAIN / чужого APP_KEY).
-printf '%s\n' "${ENV_PAYLOAD_JSON}" | sudo -H -u "${STAND_USER}" /bin/bash -s -- "${APP_DIR}" "${HOST}" "${DB_NAME}" "${DB_PASS}" <<'USER_ENV'
+# Передаём JSON через отдельный файл (не смешивая pipe и heredoc на stdin).
+ENV_JSON_FILE="$(mktemp "/tmp/casini-pr-${PR_NUMBER}-env.XXXXXX.json")"
+trap 'rm -f "${ENV_JSON_FILE:-}"' EXIT
+printf '%s\n' "${ENV_PAYLOAD_JSON}" > "${ENV_JSON_FILE}"
+chown "${STAND_USER}:${STAND_USER}" "${ENV_JSON_FILE}"
+chmod 600 "${ENV_JSON_FILE}"
+
+sudo -H -u "${STAND_USER}" /bin/bash -s -- "${APP_DIR}" "${HOST}" "${DB_NAME}" "${DB_PASS}" "${ENV_JSON_FILE}" <<'USER_ENV'
 set -euo pipefail
 APP_DIR="$1"
 HOST="$2"
 DB_NAME="$3"
 DB_PASS="$4"
-ENV_JSON="$(cat)"
+ENV_JSON_FILE="$5"
 cd "${APP_DIR}"
 
 if [[ ! -f .env ]]; then
   APP_KEY="$(php -r 'echo "base64:".base64_encode(random_bytes(32)), PHP_EOL;')"
-  python3 - "${HOST}" "${DB_NAME}" "${DB_PASS}" "${APP_KEY}" "${ENV_JSON}" <<'PY'
+  python3 - "${HOST}" "${DB_NAME}" "${DB_PASS}" "${APP_KEY}" "${ENV_JSON_FILE}" <<'PY'
 import json
 from pathlib import Path
 import sys
 
-host, db_name, db_pass, app_key, payload = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], json.loads(sys.argv[5])
+host, db_name, db_pass, app_key, payload = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], json.loads(Path(sys.argv[5]).read_text())
 out = dict(payload.get("base", {}))
 out.update(payload.get("tpl", {}))
 out.update({
@@ -261,12 +300,12 @@ if f"DB_DATABASE={db_name}" not in text:
 Path(".env").write_text(text)
 PY
 else
-  python3 - "${HOST}" "${DB_NAME}" "${ENV_JSON}" <<'PY'
+  python3 - "${HOST}" "${DB_NAME}" "${ENV_JSON_FILE}" <<'PY'
 import json
 from pathlib import Path
 import sys
 
-host, db_name, payload = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+host, db_name, payload = sys.argv[1], sys.argv[2], json.loads(Path(sys.argv[3]).read_text())
 env_path = Path(".env")
 cur_map = {}
 for line in env_path.read_text().splitlines():
@@ -311,6 +350,15 @@ if ! grep -q "^DB_DATABASE=${DB_NAME}$" .env; then
 fi
 chmod 600 .env
 USER_ENV
+rm -f "${ENV_JSON_FILE}"
+trap - EXIT
+
+if ! sudo -H -u "${STAND_USER}" test -s "${APP_DIR}/.env" || \
+   ! sudo -H -u "${STAND_USER}" grep -q '^APP_KEY=base64:' "${APP_DIR}/.env" || \
+   ! sudo -H -u "${STAND_USER}" grep -q "^DB_DATABASE=${DB_NAME}$" "${APP_DIR}/.env"; then
+  echo "ERROR: .env стенда не создан или не прошёл проверку (${APP_DIR}/.env)" >&2
+  exit 1
+fi
 
 STAND_ADMIN_PASS=""
 if [[ "${ACTION}" == "up" ]]; then
@@ -512,8 +560,41 @@ fi
 REMOTE
 
 echo "==> public/build"
-rsync -az --delete "${BUILD_WT}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
-ssh "${STAGING_HOST}" "chown -R ${STAND_USER}:www-data ${APP_DIR}/public/build"
+BUILD_TAR="$(mktemp "${TMPDIR:-/tmp}/casini-pr-build.XXXXXX.tar")"
+tar -C "${BUILD_WT}/public/build" -cf "${BUILD_TAR}" .
+REMOTE_BUILD_TAR="$(ssh "${STAGING_HOST}" "mktemp /tmp/casini-pr-${PR_NUMBER}-build.XXXXXX.tar")"
+if ! scp -q "${BUILD_TAR}" "${STAGING_HOST}:${REMOTE_BUILD_TAR}"; then
+  ssh "${STAGING_HOST}" "rm -f '${REMOTE_BUILD_TAR}'" >/dev/null 2>&1 || true
+  echo "ERROR: не удалось загрузить public/build на сервер" >&2
+  exit 1
+fi
+
+ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${STAND_USER}" "${REMOTE_BUILD_TAR}" <<'SYNC_BUILD'
+set -euo pipefail
+APP_DIR="$1"
+STAND_USER="$2"
+REMOTE_BUILD_TAR="$3"
+trap 'rm -f "${REMOTE_BUILD_TAR}"' EXIT
+chown "${STAND_USER}:${STAND_USER}" "${REMOTE_BUILD_TAR}"
+chmod 600 "${REMOTE_BUILD_TAR}"
+
+sudo -H -u "${STAND_USER}" /bin/bash -s -- "${APP_DIR}" "${REMOTE_BUILD_TAR}" <<'USER_BUILD'
+set -euo pipefail
+APP_DIR="$1"
+REMOTE_BUILD_TAR="$2"
+TMP_BUILD="${APP_DIR}/.build-tmp.$$"
+trap 'rm -rf "${TMP_BUILD}"' EXIT
+rm -rf "${TMP_BUILD}"
+mkdir -p "${TMP_BUILD}" "${APP_DIR}/public/build"
+tar -xf "${REMOTE_BUILD_TAR}" -C "${TMP_BUILD}"
+rsync -a --delete "${TMP_BUILD}/" "${APP_DIR}/public/build/"
+chmod -R a+rX "${APP_DIR}/public/build"
+if [[ ! -f "${APP_DIR}/public/build/manifest.json" ]]; then
+  echo "ERROR: после распаковки public/build отсутствует manifest.json" >&2
+  exit 1
+fi
+USER_BUILD
+SYNC_BUILD
 
 echo "==> проверка страницы входа после сборки (HTTP 200 + форма + SHA ${COMMIT:0:7})"
 ssh "${STAGING_HOST}" bash -s -- "${HOST}" "${AUTH_CRED_FILE}" "${COMMIT:0:7}" <<'REMOTE'
