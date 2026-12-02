@@ -12,6 +12,11 @@ STAGING_APP_DIR="${STAGING_APP_DIR:-/var/www/casini}"
 PROD_APP_DIR="${PROD_APP_DIR:-/home/c3718/casini.ru/www}"
 PROD_RELEASES_DIR="${PROD_RELEASES_DIR:-/home/c3718/casini.ru/releases}"
 PROD_SHARED_DIR="${PROD_SHARED_DIR:-/home/c3718/casini.ru/shared}"
+PROD_COMPAT_DB_HOST="${PROD_COMPAT_DB_HOST:-}"
+PROD_COMPAT_DB_PORT="${PROD_COMPAT_DB_PORT:-}"
+PROD_COMPAT_DB_DATABASE="${PROD_COMPAT_DB_DATABASE:-}"
+PROD_COMPAT_DB_USERNAME="${PROD_COMPAT_DB_USERNAME:-}"
+PROD_COMPAT_DB_PASSWORD="${PROD_COMPAT_DB_PASSWORD:-}"
 PROD_WEB_USER="${PROD_WEB_USER:-c3718}"
 PROD_PHP="${PROD_PHP:-/usr/bin/php8.3}"
 PROD_PHP_INI="${PROD_PHP_INI:-/home/c3718/etc/php/php.ini}"
@@ -123,7 +128,7 @@ rsync -az --delete \
 
 ssh "${PROD_HOST}" "mkdir -p ${RELEASE_DIR}/public/build"
 rsync -az "${LOCAL_ARTIFACT}/build.tar.gz" "${PROD_HOST}:${RELEASE_DIR}/build.tar.gz"
-ssh "${PROD_HOST}" bash -s -- "${RELEASE_DIR}" "${PROD_APP_DIR}" "${PROD_RELEASES_DIR}" "${PROD_SHARED_DIR}" "${COMMIT}" "${PROD_WEB_USER}" "${PROD_PHP}" "${PROD_PHP_INI}" "${ALLOW_DESTRUCTIVE_MIGRATIONS:-0}" <<'REMOTE'
+ssh "${PROD_HOST}" bash -s -- "${RELEASE_DIR}" "${PROD_APP_DIR}" "${PROD_RELEASES_DIR}" "${PROD_SHARED_DIR}" "${COMMIT}" "${PROD_WEB_USER}" "${PROD_PHP}" "${PROD_PHP_INI}" "${ALLOW_DESTRUCTIVE_MIGRATIONS:-0}" "${PROD_COMPAT_DB_HOST}" "${PROD_COMPAT_DB_PORT}" "${PROD_COMPAT_DB_DATABASE}" "${PROD_COMPAT_DB_USERNAME}" "${PROD_COMPAT_DB_PASSWORD}" <<'REMOTE'
 set -euo pipefail
 RELEASE_DIR="$1"
 WWW_DIR="$2"
@@ -134,6 +139,11 @@ WEB_USER="$6"
 PROD_PHP="$7"
 PROD_PHP_INI="$8"
 ALLOW_DESTRUCTIVE="$9"
+COMPAT_CFG_HOST="${10}"
+COMPAT_CFG_PORT="${11}"
+COMPAT_CFG_DB="${12}"
+COMPAT_CFG_USER="${13}"
+COMPAT_CFG_PASS="${14}"
 PHP=("${PROD_PHP}" -c "${PROD_PHP_INI}")
 
 mkdir -p "${SHARED_DIR}/storage/app/public" "${SHARED_DIR}/public"
@@ -192,14 +202,14 @@ if [[ -L "${WWW_DIR}" ]]; then
 fi
 if [[ -n "${PREV_RELEASE}" && -f "${PREV_RELEASE}/artisan" && -f "${PREV_RELEASE}/vendor/autoload.php" ]]; then
   COMPAT_ID="$(date +%s)_$$"
-  COMPAT_DB="casini_compat_${COMPAT_ID}"
-  COMPAT_USER="compat_${COMPAT_ID:0:16}"
-  COMPAT_PASS="$(openssl rand -hex 16)"
-  COMPAT_DUMP="$(mktemp "${TMPDIR:-/tmp}/casini-compat-schema.XXXXXX.sql")"
-  COMPAT_CFG="$(mktemp "${TMPDIR:-/tmp}/casini-compat-config.XXXXXX.php")"
-  COMPAT_ROUTES="$(mktemp "${TMPDIR:-/tmp}/casini-compat-routes.XXXXXX.php")"
-  COMPAT_EVENTS="$(mktemp "${TMPDIR:-/tmp}/casini-compat-events.XXXXXX.php")"
-  rm -f "${COMPAT_CFG}" "${COMPAT_ROUTES}" "${COMPAT_EVENTS}"
+  COMPAT_DUMP=""
+  COMPAT_CFG=""
+  COMPAT_ROUTES=""
+  COMPAT_EVENTS=""
+  COMPAT_CREATED_EPHEMERAL=0
+  COMPAT_DB=""
+  COMPAT_USER=""
+  COMPAT_PASS=""
 
   read -r PROD_DB_HOST PROD_DB_PORT PROD_DB_NAME PROD_DB_USER PROD_DB_PASS < <(python3 - "${SHARED_DIR}/.env" <<'PY'
 from pathlib import Path
@@ -229,28 +239,66 @@ print(host, port, name, user, pwd)
 PY
 )
 
+  if [[ -n "${COMPAT_CFG_DB}" && -n "${COMPAT_CFG_USER}" ]]; then
+    COMPAT_HOST="${COMPAT_CFG_HOST:-${PROD_DB_HOST}}"
+    COMPAT_PORT="${COMPAT_CFG_PORT:-${PROD_DB_PORT}}"
+    COMPAT_DB="${COMPAT_CFG_DB}"
+    COMPAT_USER="${COMPAT_CFG_USER}"
+    COMPAT_PASS="${COMPAT_CFG_PASS}"
+  else
+    COMPAT_CREATED_EPHEMERAL=1
+    COMPAT_HOST="${PROD_DB_HOST}"
+    COMPAT_PORT="${PROD_DB_PORT}"
+    COMPAT_DB="casini_compat_${COMPAT_ID}"
+    COMPAT_USER="compat_${COMPAT_ID:0:16}"
+    COMPAT_PASS="$(openssl rand -hex 16)"
+  fi
+
+  drop_compat_tables() {
+    local tables
+    tables="$(MYSQL_PWD="${COMPAT_PASS}" mysql -N -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -u "${COMPAT_USER}" "${COMPAT_DB}" \
+      -e "SELECT GROUP_CONCAT(CONCAT('\`', table_name, '\`')) FROM information_schema.tables WHERE table_schema = '${COMPAT_DB}';" 2>/dev/null || true)"
+    if [[ -n "${tables}" && "${tables}" != "NULL" ]]; then
+      MYSQL_PWD="${COMPAT_PASS}" mysql -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -u "${COMPAT_USER}" "${COMPAT_DB}" \
+        -e "SET FOREIGN_KEY_CHECKS=0; DROP TABLE IF EXISTS ${tables}; SET FOREIGN_KEY_CHECKS=1;" >/dev/null 2>&1 || true
+    fi
+  }
+
   cleanup_compat_env() {
     rm -f "${COMPAT_DUMP}" "${COMPAT_CFG}" "${COMPAT_ROUTES}" "${COMPAT_EVENTS}"
-    MYSQL_PWD="${PROD_DB_PASS}" mysql -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${PROD_DB_USER}" \
-      -e "DROP DATABASE IF EXISTS \`${COMPAT_DB}\`; DROP USER IF EXISTS '${COMPAT_USER}'@'localhost'; DROP USER IF EXISTS '${COMPAT_USER}'@'%';" >/dev/null 2>&1 || true
+    if [[ "${COMPAT_CREATED_EPHEMERAL}" == "1" && -n "${COMPAT_DB}" ]]; then
+      mysql -e "DROP DATABASE IF EXISTS \`${COMPAT_DB}\`; DROP USER IF EXISTS '${COMPAT_USER}'@'localhost'; DROP USER IF EXISTS '${COMPAT_USER}'@'%';" >/dev/null 2>&1 || true
+    elif [[ -n "${COMPAT_DB}" && -n "${COMPAT_USER}" ]]; then
+      drop_compat_tables
+    fi
   }
-  trap cleanup_compat_env RETURN
+  trap cleanup_compat_env EXIT
+
+  COMPAT_DUMP="$(mktemp "${TMPDIR:-/tmp}/casini-compat-schema.XXXXXX.sql")"
+  COMPAT_CFG="$(mktemp "${TMPDIR:-/tmp}/casini-compat-config.XXXXXX.php")"
+  COMPAT_ROUTES="$(mktemp "${TMPDIR:-/tmp}/casini-compat-routes.XXXXXX.php")"
+  COMPAT_EVENTS="$(mktemp "${TMPDIR:-/tmp}/casini-compat-events.XXXXXX.php")"
+  rm -f "${COMPAT_CFG}" "${COMPAT_ROUTES}" "${COMPAT_EVENTS}"
 
   MYSQL_PWD="${PROD_DB_PASS}" mysqldump -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${PROD_DB_USER}" \
     --no-data --single-transaction "${PROD_DB_NAME}" > "${COMPAT_DUMP}"
   MYSQL_PWD="${PROD_DB_PASS}" mysqldump -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${PROD_DB_USER}" \
     --single-transaction "${PROD_DB_NAME}" migrations >> "${COMPAT_DUMP}"
 
-  MYSQL_PWD="${PROD_DB_PASS}" mysql -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${PROD_DB_USER}" \
-    -e "CREATE DATABASE \`${COMPAT_DB}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER '${COMPAT_USER}'@'localhost' IDENTIFIED BY '${COMPAT_PASS}'; CREATE USER '${COMPAT_USER}'@'%' IDENTIFIED BY '${COMPAT_PASS}'; GRANT ALL PRIVILEGES ON \`${COMPAT_DB}\`.* TO '${COMPAT_USER}'@'localhost'; GRANT ALL PRIVILEGES ON \`${COMPAT_DB}\`.* TO '${COMPAT_USER}'@'%'; FLUSH PRIVILEGES;"
-  MYSQL_PWD="${COMPAT_PASS}" mysql -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${COMPAT_USER}" "${COMPAT_DB}" < "${COMPAT_DUMP}"
+  if [[ "${COMPAT_CREATED_EPHEMERAL}" == "1" ]]; then
+    # Создание/удаление временной БД идёт через системный mysql-клиент, без админ-прав у PROD_DB_USER.
+    mysql -e "CREATE DATABASE \`${COMPAT_DB}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER '${COMPAT_USER}'@'localhost' IDENTIFIED BY '${COMPAT_PASS}'; CREATE USER '${COMPAT_USER}'@'%' IDENTIFIED BY '${COMPAT_PASS}'; GRANT ALL PRIVILEGES ON \`${COMPAT_DB}\`.* TO '${COMPAT_USER}'@'localhost'; GRANT ALL PRIVILEGES ON \`${COMPAT_DB}\`.* TO '${COMPAT_USER}'@'%'; FLUSH PRIVILEGES;"
+  else
+    drop_compat_tables
+  fi
+  MYSQL_PWD="${COMPAT_PASS}" mysql -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -u "${COMPAT_USER}" "${COMPAT_DB}" < "${COMPAT_DUMP}"
 
   COMPAT_ENV=(
     env
     DB_URL=""
     DB_CONNECTION=mysql
-    DB_HOST="${PROD_DB_HOST}"
-    DB_PORT="${PROD_DB_PORT}"
+    DB_HOST="${COMPAT_HOST}"
+    DB_PORT="${COMPAT_PORT}"
     DB_DATABASE="${COMPAT_DB}"
     DB_USERNAME="${COMPAT_USER}"
     DB_PASSWORD="${COMPAT_PASS}"
@@ -259,26 +307,38 @@ PY
     APP_EVENTS_CACHE="${COMPAT_EVENTS}"
   )
 
+  # Наполняем копию синтетическими данными до миграции нового релиза, чтобы проверялись data-миграции.
+  "${COMPAT_ENV[@]}" "${PHP[@]}" -r '
+    require $argv[1]."/vendor/autoload.php";
+    $app = require $argv[1]."/bootstrap/app.php";
+    $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    $user = App\Models\User::query()->firstOrCreate(
+      ["login" => "compat_probe"],
+      ["email" => "compat_probe@example.invalid", "first_name" => "Compat", "last_name" => "Probe", "password" => "secret", "is_active" => true]
+    );
+    $client = App\Models\Client::query()->firstOrCreate(["name" => "Compat Probe Client"], ["manager_id" => $user->id]);
+    App\Models\Project::query()->firstOrCreate(["name" => "Compat Probe Project", "client_id" => $client->id], ["specialist_id" => $user->id]);
+    App\Models\Integration::query()->firstOrCreate(["code" => "compat_probe"], ["name" => "Compat Probe"]);
+  ' "${PREV_RELEASE}" >/dev/null
+
   "${COMPAT_ENV[@]}" "${PHP[@]}" "${RELEASE_DIR}/artisan" migrate --force >/dev/null
   if ! "${COMPAT_ENV[@]}" "${PHP[@]}" -r '
     require $argv[1]."/vendor/autoload.php";
     $app = require $argv[1]."/bootstrap/app.php";
     $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
     $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-    App\Models\User::query()->first();
-    App\Models\Client::query()->first();
-    App\Models\Project::query()->first();
-    App\Models\Integration::query()->first();
+    if (!App\Models\User::query()->first()) { exit(1); }
+    if (!App\Models\Client::query()->first()) { exit(1); }
+    if (!App\Models\Project::query()->first()) { exit(1); }
+    if (!App\Models\Integration::query()->first()) { exit(1); }
     $res = $kernel->handle(Illuminate\Http\Request::create("/login", "GET"));
     if ($res->getStatusCode() >= 500) { exit(1); }
   ' "${PREV_RELEASE}"; then
-    cleanup_compat_env
-    trap - RETURN
     echo "ERROR: предыдущий релиз ${PREV_RELEASE} несовместим с мигрированной схемой БД (боевая БД не изменена)" >&2
     exit 1
   fi
   cleanup_compat_env
-  trap - RETURN
+  trap - EXIT
 fi
 
 sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force

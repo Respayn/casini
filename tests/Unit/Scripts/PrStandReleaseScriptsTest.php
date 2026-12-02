@@ -342,14 +342,17 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('deploy-smoke-probe.txt', $script);
         $this->assertStringContainsString('deploy-prev-commit.txt', $script);
         $this->assertStringContainsString('RESUME_SMOKE_ONLY', $script);
-        $this->assertStringContainsString('casini_compat_', $script);
+        $this->assertStringContainsString('PROD_COMPAT_DB_DATABASE', $script);
+        $this->assertStringContainsString('trap cleanup_compat_env EXIT', $script);
+        $this->assertStringContainsString('compat_probe', $script);
         $this->assertStringContainsString('mysqldump', $script);
         $this->assertStringContainsString('--no-data', $script);
         $this->assertStringContainsString('GRANT ALL PRIVILEGES ON', $script);
         $this->assertStringContainsString('DB_URL=""', $script);
         $this->assertStringContainsString('APP_CONFIG_CACHE=', $script);
         $this->assertStringNotContainsString('DB_CONNECTION=sqlite', $script);
-        $compatPos = strpos($script, 'casini_compat_');
+        $this->assertStringNotContainsString('MYSQL_PWD="${PROD_DB_PASS}" mysql -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${PROD_DB_USER}" \\'."\n".'    -e "CREATE DATABASE', $script);
+        $compatPos = strpos($script, 'PROD_COMPAT_DB_DATABASE');
         $migratePos = strpos($script, 'sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force');
         $this->assertNotFalse($compatPos);
         $this->assertNotFalse($migratePos);
@@ -357,6 +360,38 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('повторная выкладка того же коммита запрещена', $script);
         $this->assertStringContainsString('deploy-commit.txt', $script);
         $this->assertStringContainsString('deploy-smoke-verified.txt', $script);
+    }
+
+    #[Test]
+    public function test_compat_cleanup_runs_on_migration_failure_with_exit_trap(): void
+    {
+        $root = sys_get_temp_dir().'/casini-compat-trap-'.uniqid('', true);
+        mkdir($root, 0777, true);
+        $dump = $root.'/schema.sql';
+        $cfg = $root.'/cfg.php';
+        $cleanedMarker = $root.'/cleaned.flag';
+        file_put_contents($dump, "CREATE TABLE x (id INT);\n");
+        file_put_contents($cfg, "<?php return [];\n");
+
+        $bash = <<<BASH
+set -euo pipefail
+COMPAT_DUMP="{$dump}"
+COMPAT_CFG="{$cfg}"
+CLEANED_MARKER="{$cleanedMarker}"
+cleanup_compat_env() {
+  rm -f "\${COMPAT_DUMP}" "\${COMPAT_CFG}"
+  touch "\${CLEANED_MARKER}"
+}
+trap cleanup_compat_env EXIT
+false
+BASH;
+        $out = [];
+        $code = 0;
+        exec('bash -c '.escapeshellarg($bash), $out, $code);
+        $this->assertNotSame(0, $code);
+        $this->assertFileDoesNotExist($dump);
+        $this->assertFileDoesNotExist($cfg);
+        $this->assertFileExists($cleanedMarker);
     }
 
     #[Test]
