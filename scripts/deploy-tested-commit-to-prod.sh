@@ -254,6 +254,53 @@ PY
     COMPAT_PASS="$(openssl rand -hex 16)"
   fi
 
+  verify_isolated_compat_db() {
+    if [[ "${COMPAT_DB}" == "${PROD_DB_NAME}" || "${COMPAT_USER}" == "${PROD_DB_USER}" ]]; then
+      echo "ERROR: БД или пользователь совместимости совпадают с рабочими (${COMPAT_DB} / ${COMPAT_USER})" >&2
+      return 1
+    fi
+    if [[ "${COMPAT_CREATED_EPHEMERAL}" != "1" ]]; then
+      local grants
+      grants="$(MYSQL_PWD="${COMPAT_PASS}" mysql -N -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -u "${COMPAT_USER}" -e "SHOW GRANTS FOR CURRENT_USER();" 2>/dev/null || true)"
+      if [[ -z "${grants}" ]]; then
+        echo "ERROR: не удалось проверить права пользователя ${COMPAT_USER}" >&2
+        return 1
+      fi
+      if ! python3 - "${COMPAT_DB}" "${PROD_DB_NAME}" "${grants}" <<'PY'
+import re
+import sys
+
+compat_db, prod_db, grants = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = [line.strip() for line in grants.splitlines() if line.strip()]
+has_compat_grant = False
+for line in lines:
+    upper = line.upper()
+    if not upper.startswith("GRANT "):
+        continue
+    if " ON *.*" in upper and not upper.startswith("GRANT USAGE ON *.*"):
+        sys.exit(1)
+    m = re.search(r"\bON\s+`?([^`.\s]+)`?\.", line, re.IGNORECASE)
+    if m:
+        db = m.group(1)
+        if db == "*":
+            if not upper.startswith("GRANT USAGE ON *.*"):
+                sys.exit(1)
+        elif db == prod_db:
+            sys.exit(1)
+        elif db == compat_db:
+            has_compat_grant = True
+if not has_compat_grant:
+    sys.exit(1)
+PY
+      then
+        echo "ERROR: учётная запись ${COMPAT_USER} имеет лишние права или не привязана к ${COMPAT_DB}" >&2
+        return 1
+      fi
+    fi
+  }
+
+  verify_isolated_compat_db
+
   drop_compat_tables() {
     local tables
     tables="$(MYSQL_PWD="${COMPAT_PASS}" mysql -N -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -u "${COMPAT_USER}" "${COMPAT_DB}" \
@@ -317,8 +364,39 @@ PY
       ["email" => "compat_probe@example.invalid", "first_name" => "Compat", "last_name" => "Probe", "password" => "secret", "is_active" => true]
     );
     $client = App\Models\Client::query()->firstOrCreate(["name" => "Compat Probe Client"], ["manager_id" => $user->id]);
-    App\Models\Project::query()->firstOrCreate(["name" => "Compat Probe Project", "client_id" => $client->id], ["specialist_id" => $user->id]);
-    App\Models\Integration::query()->firstOrCreate(["code" => "compat_probe"], ["name" => "Compat Probe"]);
+    App\Models\Project::query()->firstOrCreate(
+      ["name" => "Compat Probe Project", "client_id" => $client->id],
+      [
+        "domain" => "compat-probe.example.invalid",
+        "specialist_id" => $user->id,
+        "project_type" => Src\Domain\ValueObjects\ProjectType::CONTEXT_AD->value,
+        "service_type" => App\Enums\ServiceType::TOP->value,
+      ]
+    );
+    App\Models\Integration::query()->firstOrCreate(
+      ["code" => "compat_probe"],
+      [
+        "name" => "Compat Probe",
+        "category" => App\Enums\IntegrationCategory::ANALYTICS->value,
+      ]
+    );
+    if (Illuminate\Support\Facades\Schema::hasTable("payments") && Illuminate\Support\Facades\Schema::hasTable("payment_operations")) {
+      $payment = App\Models\Payment::query()->firstOrCreate(
+        ["number" => "COMPAT-1", "received_date" => "2026-01-01"],
+        ["source" => App\Enums\PaymentSource::FROM_1C->value, "client_id" => $client->id]
+      );
+      $opAttrs = [
+        "bank_received_amount" => 1000,
+        "cabinet_top_up_amount" => 1000,
+      ];
+      if (Illuminate\Support\Facades\Schema::hasColumn("payment_operations", "advertising_system")) {
+        $opAttrs["advertising_system"] = App\Enums\AdvertisingSystem::Yandex->value;
+      }
+      App\Models\PaymentOperation::query()->firstOrCreate(
+        ["payment_id" => $payment->id, "order" => 1],
+        $opAttrs
+      );
+    }
   ' "${PREV_RELEASE}" >/dev/null
 
   "${COMPAT_ENV[@]}" "${PHP[@]}" "${RELEASE_DIR}/artisan" migrate --force >/dev/null
@@ -331,6 +409,8 @@ PY
     if (!App\Models\Client::query()->first()) { exit(1); }
     if (!App\Models\Project::query()->first()) { exit(1); }
     if (!App\Models\Integration::query()->first()) { exit(1); }
+    if (Illuminate\Support\Facades\Schema::hasTable("payments") && !App\Models\Payment::query()->first()) { exit(1); }
+    if (Illuminate\Support\Facades\Schema::hasTable("payment_operations") && !App\Models\PaymentOperation::query()->first()) { exit(1); }
     $res = $kernel->handle(Illuminate\Http\Request::create("/login", "GET"));
     if ($res->getStatusCode() >= 500) { exit(1); }
   ' "${PREV_RELEASE}"; then

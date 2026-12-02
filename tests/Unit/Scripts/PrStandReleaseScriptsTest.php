@@ -343,7 +343,14 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('deploy-prev-commit.txt', $script);
         $this->assertStringContainsString('RESUME_SMOKE_ONLY', $script);
         $this->assertStringContainsString('PROD_COMPAT_DB_DATABASE', $script);
+        $this->assertStringContainsString('verify_isolated_compat_db', $script);
+        $this->assertStringContainsString('SHOW GRANTS FOR CURRENT_USER()', $script);
         $this->assertStringContainsString('trap cleanup_compat_env EXIT', $script);
+        $verifyPos = strpos($script, 'verify_isolated_compat_db');
+        $trapPos = strpos($script, 'trap cleanup_compat_env EXIT');
+        $this->assertNotFalse($verifyPos);
+        $this->assertNotFalse($trapPos);
+        $this->assertLessThan($trapPos, $verifyPos, 'isolated DB guard must run before registering EXIT trap');
         $this->assertStringContainsString('compat_probe', $script);
         $this->assertStringContainsString('mysqldump', $script);
         $this->assertStringContainsString('--no-data', $script);
@@ -392,6 +399,201 @@ BASH;
         $this->assertFileDoesNotExist($dump);
         $this->assertFileDoesNotExist($cfg);
         $this->assertFileExists($cleanedMarker);
+    }
+
+    #[Test]
+    public function test_compat_db_guard_rejects_prod_db_or_excessive_grants_without_dropping_tables(): void
+    {
+        $root = sys_get_temp_dir().'/casini-compat-guard-'.uniqid('', true);
+        mkdir($root, 0777, true);
+        $droppedMarker = $root.'/dropped.flag';
+
+        $guardFn = <<<'PY'
+import re, sys
+compat_db, prod_db, grants = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = [line.strip() for line in grants.splitlines() if line.strip()]
+has_compat_grant = False
+for line in lines:
+    upper = line.upper()
+    if not upper.startswith("GRANT "):
+        continue
+    if " ON *.*" in upper and not upper.startswith("GRANT USAGE ON *.*"):
+        sys.exit(1)
+    m = re.search(r"\bON\s+`?([^`.\s]+)`?\.", line, re.IGNORECASE)
+    if m:
+        db = m.group(1)
+        if db == "*":
+            if not upper.startswith("GRANT USAGE ON *.*"):
+                sys.exit(1)
+        elif db == prod_db:
+            sys.exit(1)
+        elif db == compat_db:
+            has_compat_grant = True
+if not has_compat_grant:
+    sys.exit(1)
+PY;
+        $pyFile = $root.'/guard.py';
+        file_put_contents($pyFile, $guardFn);
+
+        // 1. Отказ при глобальных правах *.* без вызова очистки.
+        $bashExcessive = <<<BASH
+set -euo pipefail
+DROPPED="{$droppedMarker}"
+COMPAT_DB="casini_compat"
+PROD_DB_NAME="casini_prod"
+COMPAT_USER="compat_u"
+PROD_DB_USER="prod_u"
+GRANTS="GRANT USAGE ON *.* TO 'compat_u'@'localhost'
+GRANT ALL PRIVILEGES ON *.* TO 'compat_u'@'localhost'"
+cleanup() { touch "\${DROPPED}"; }
+if [[ "\${COMPAT_DB}" == "\${PROD_DB_NAME}" || "\${COMPAT_USER}" == "\${PROD_DB_USER}" ]]; then
+  exit 1
+fi
+if ! python3 "{$pyFile}" "\${COMPAT_DB}" "\${PROD_DB_NAME}" "\${GRANTS}"; then
+  exit 1
+fi
+trap cleanup EXIT
+BASH;
+        $out = [];
+        $code = 0;
+        exec('bash -c '.escapeshellarg($bashExcessive), $out, $code);
+        $this->assertNotSame(0, $code);
+        $this->assertFileDoesNotExist($droppedMarker);
+
+        // 2. Разрешается только при правах строго на compat_db.
+        $goodGrants = "GRANT USAGE ON *.* TO 'compat_u'@'localhost'\nGRANT ALL PRIVILEGES ON `casini_compat`.* TO 'compat_u'@'localhost'";
+        $out2 = [];
+        $code2 = 0;
+        exec('python3 '.escapeshellarg($pyFile).' casini_compat casini_prod '.escapeshellarg($goodGrants), $out2, $code2);
+        $this->assertSame(0, $code2);
+    }
+
+    #[Test]
+    public function test_compat_synthetic_seed_and_read_succeeds_with_migrations(): void
+    {
+        $tmpDb = sys_get_temp_dir().'/casini-compat-seed-'.uniqid('', true).'.sqlite';
+        touch($tmpDb);
+        $prevDefault = config('database.default');
+        config(['database.connections.compat_test' => [
+            'driver' => 'sqlite',
+            'database' => $tmpDb,
+            'prefix' => '',
+            'foreign_key_constraints' => true,
+        ]]);
+        \Illuminate\Support\Facades\DB::setDefaultConnection('compat_test');
+
+        try {
+            $schema = \Illuminate\Support\Facades\Schema::connection('compat_test');
+            $schema->create('users', function (\Illuminate\Database\Schema\Blueprint $table) {
+                $table->id();
+                $table->string('login')->unique();
+                $table->string('email')->nullable();
+                $table->string('first_name')->nullable();
+                $table->string('last_name')->nullable();
+                $table->string('password');
+                $table->boolean('is_active')->default(true);
+                $table->timestamps();
+            });
+            $schema->create('clients', function (\Illuminate\Database\Schema\Blueprint $table) {
+                $table->id();
+                $table->string('name');
+                $table->foreignId('manager_id')->nullable();
+                $table->string('ad_fee_type')->default('three_percent');
+                $table->date('ad_fee_changed_at')->nullable();
+                $table->timestamps();
+            });
+            $schema->create('projects', function (\Illuminate\Database\Schema\Blueprint $table) {
+                $table->id();
+                $table->string('name');
+                $table->string('domain');
+                $table->foreignId('client_id')->nullable();
+                $table->foreignId('specialist_id')->nullable();
+                $table->string('project_type');
+                $table->string('service_type');
+                $table->timestamps();
+            });
+            $schema->create('integrations', function (\Illuminate\Database\Schema\Blueprint $table) {
+                $table->id();
+                $table->string('name');
+                $table->string('category');
+                $table->string('code')->unique();
+                $table->timestamps();
+            });
+            $schema->create('payments', function (\Illuminate\Database\Schema\Blueprint $table) {
+                $table->id();
+                $table->string('number', 50);
+                $table->string('source', 50);
+                $table->date('received_date');
+                $table->foreignId('client_id');
+                $table->timestamps();
+                $table->softDeletes();
+            });
+            $schema->create('payment_operations', function (\Illuminate\Database\Schema\Blueprint $table) {
+                $table->id();
+                $table->unsignedSmallInteger('order');
+                $table->decimal('bank_received_amount', 15, 2);
+                $table->decimal('cabinet_top_up_amount', 15, 2);
+                $table->string('advertising_system')->nullable();
+                $table->boolean('fee_included')->default(false);
+                $table->decimal('fee_amount', 15, 2)->default(0);
+                $table->decimal('ad_cabinet_amount', 15, 2)->default(0);
+                $table->timestamp('opened_at')->nullable();
+                $table->boolean('is_sent_to_cabinet')->default(false);
+                $table->foreignId('payment_id');
+                $table->timestamps();
+                $table->softDeletes();
+            });
+
+            $user = \App\Models\User::query()->firstOrCreate(
+                ['login' => 'compat_probe'],
+                ['email' => 'compat_probe@example.invalid', 'first_name' => 'Compat', 'last_name' => 'Probe', 'password' => 'secret', 'is_active' => true]
+            );
+            $client = \App\Models\Client::query()->firstOrCreate(
+                ['name' => 'Compat Probe Client'],
+                ['manager_id' => $user->id]
+            );
+            $project = \App\Models\Project::query()->firstOrCreate(
+                ['name' => 'Compat Probe Project', 'client_id' => $client->id],
+                [
+                    'domain' => 'compat-probe.example.invalid',
+                    'specialist_id' => $user->id,
+                    'project_type' => \Src\Domain\ValueObjects\ProjectType::CONTEXT_AD->value,
+                    'service_type' => \App\Enums\ServiceType::TOP->value,
+                ]
+            );
+            $integration = \App\Models\Integration::query()->firstOrCreate(
+                ['code' => 'compat_probe'],
+                [
+                    'name' => 'Compat Probe',
+                    'category' => \App\Enums\IntegrationCategory::ANALYTICS->value,
+                ]
+            );
+            $payment = \App\Models\Payment::query()->firstOrCreate(
+                ['number' => 'COMPAT-1', 'received_date' => '2026-01-01'],
+                ['source' => \App\Enums\PaymentSource::FROM_1C->value, 'client_id' => $client->id]
+            );
+            $operation = \App\Models\PaymentOperation::query()->firstOrCreate(
+                ['payment_id' => $payment->id, 'order' => 1],
+                [
+                    'bank_received_amount' => 1000,
+                    'cabinet_top_up_amount' => 1000,
+                    'advertising_system' => \App\Enums\AdvertisingSystem::Yandex->value,
+                ]
+            );
+
+            $migration = require base_path('database/migrations/2026_11_29_121000_backfill_payment_operation_fee_amounts.php');
+            $migration->up();
+
+            $operation->refresh();
+            $this->assertNotNull($project->id);
+            $this->assertNotNull($integration->id);
+            $this->assertGreaterThan(0, (float) $operation->fee_amount);
+            $this->assertGreaterThan(0, (float) $operation->ad_cabinet_amount);
+        } finally {
+            \Illuminate\Support\Facades\DB::setDefaultConnection($prevDefault);
+            \Illuminate\Support\Facades\DB::purge('compat_test');
+            @unlink($tmpDb);
+        }
     }
 
     #[Test]
