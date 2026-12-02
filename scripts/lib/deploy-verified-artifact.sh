@@ -148,10 +148,12 @@ PY
 cleanup_incomplete_deploy_release() {
   local artifacts_dir="$1"
   local commit="$2"
+  local run_id="${3:-}"
 
-  rm -f \
-    "${artifacts_dir}/${commit}.tar.gz" \
-    "${artifacts_dir}/${commit}.tar.gz.tmp"
+  rm -f "${artifacts_dir}/${commit}.tar.gz"
+  if [[ -n "${run_id}" ]]; then
+    rm -f "${artifacts_dir}/${commit}.${run_id}.tar.gz.tmp"
+  fi
 }
 
 finalize_deploy_artifact_pair() {

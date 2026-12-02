@@ -33,7 +33,11 @@ usage() {
 HOST="pr${PR_NUMBER}.${BASE_DOMAIN}"
 APP_DIR="/var/www/casini-pr-${PR_NUMBER}"
 DB_NAME="casini_pr_${PR_NUMBER}"
+STAND_USER="casini-pr-${PR_NUMBER}"
+FPM_POOL="/etc/php/8.3/fpm/pool.d/casini-pr-${PR_NUMBER}.conf"
+FPM_SOCK="/run/php/php8.3-fpm-pr-${PR_NUMBER}.sock"
 NGINX_SITE="/etc/nginx/sites-available/${HOST}"
+AUTH_HTPASSWD="/etc/nginx/casini-pr-auth-${PR_NUMBER}.htpasswd"
 
 require_disk() {
   ssh "${STAGING_HOST}" bash -s -- "${MIN_FREE_MB}" <<'REMOTE'
@@ -55,20 +59,27 @@ resolve_branch() {
 case "${ACTION}" in
   down)
     echo "==> Удаляем стенд ${HOST}"
-    ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${HOST}" "${DB_NAME}" "${NGINX_SITE}" <<'REMOTE'
+    ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${HOST}" "${DB_NAME}" "${NGINX_SITE}" "${STAND_USER}" "${FPM_POOL}" "${AUTH_HTPASSWD}" <<'REMOTE'
 set -euo pipefail
 APP_DIR="$1"
 HOST="$2"
 DB_NAME="$3"
 NGINX_SITE="$4"
+STAND_USER="$5"
+FPM_POOL="$6"
+AUTH_HTPASSWD="$7"
 rm -f "/etc/nginx/sites-enabled/${HOST}"
-rm -f "${NGINX_SITE}"
+rm -f "${NGINX_SITE}" "${AUTH_HTPASSWD}" "${FPM_POOL}"
+systemctl reload php8.3-fpm || true
 nginx -t && systemctl reload nginx
 if [[ -d "${APP_DIR}" ]]; then
   rm -rf "${APP_DIR}"
 fi
 mysql -e "DROP DATABASE IF EXISTS \`${DB_NAME}\`;" || true
 mysql -e "DROP USER IF EXISTS '${DB_NAME}'@'localhost';" || true
+if id -u "${STAND_USER}" >/dev/null 2>&1; then
+  userdel "${STAND_USER}" || true
+fi
 echo "DOWN_OK ${HOST}"
 REMOTE
     echo "OK: стенд ${HOST} удалён"
@@ -96,9 +107,9 @@ git -C "${ROOT_DIR}" worktree add --detach "${BUILD_WT}" "${COMMIT}"
   npm run build
 )
 
-echo "==> Поднимаем/обновляем стенд на сервере"
+echo "==> Поднимаем/обновляем стенд на сервере (изоляция под ${STAND_USER})"
 ssh "${STAGING_HOST}" bash -s -- \
-  "${APP_DIR}" "${HOST}" "${DB_NAME}" "${TEST_APP_DIR}" "${BRANCH}" "${COMMIT}" "${ACTION}" "${NGINX_SITE}" \
+  "${APP_DIR}" "${HOST}" "${DB_NAME}" "${TEST_APP_DIR}" "${BRANCH}" "${COMMIT}" "${ACTION}" "${NGINX_SITE}" "${STAND_USER}" "${FPM_POOL}" "${FPM_SOCK}" "${AUTH_HTPASSWD}" \
   <<'REMOTE'
 set -euo pipefail
 APP_DIR="$1"
@@ -109,6 +120,10 @@ BRANCH="$5"
 COMMIT="$6"
 ACTION="$7"
 NGINX_SITE="$8"
+STAND_USER="$9"
+FPM_POOL="${10}"
+FPM_SOCK="${11}"
+AUTH_HTPASSWD="${12}"
 REPO_URL="$(git -C "${TEST_APP_DIR}" remote get-url origin)"
 
 if [[ ! -f "${TEST_APP_DIR}/.env" ]]; then
@@ -116,6 +131,20 @@ if [[ ! -f "${TEST_APP_DIR}/.env" ]]; then
   exit 1
 fi
 
+if ! id -u "${STAND_USER}" >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /usr/sbin/nologin "${STAND_USER}"
+fi
+
+mkdir -p "${APP_DIR}"
+chown "${STAND_USER}:www-data" "${APP_DIR}"
+chmod 750 "${APP_DIR}"
+
+sudo -u "${STAND_USER}" -s /bin/bash -H bash -s -- "${APP_DIR}" "${REPO_URL}" "${BRANCH}" "${COMMIT}" <<'USER_GIT'
+set -euo pipefail
+APP_DIR="$1"
+REPO_URL="$2"
+BRANCH="$3"
+COMMIT="$4"
 if [[ ! -d "${APP_DIR}/.git" ]]; then
   git clone "${REPO_URL}" "${APP_DIR}"
 fi
@@ -123,6 +152,9 @@ cd "${APP_DIR}"
 git fetch origin "${BRANCH}"
 git checkout -B "${BRANCH}" "origin/${BRANCH}"
 git reset --hard "${COMMIT}"
+USER_GIT
+
+cd "${APP_DIR}"
 
 # Свой короткий .env стенда (без DB_URL / почты / SESSION_DOMAIN / чужого APP_KEY)
 if [[ ! -f .env ]]; then
@@ -155,10 +187,9 @@ take = [
     "OAUTH_BRIDGE_SECRET",
     "YANDEX_SMARTCAPTCHA_ENABLED", "YANDEX_SMARTCAPTCHA_CLIENT_KEY", "YANDEX_SMARTCAPTCHA_SERVER_KEY",
     "GOOGLE_SHEETS_CLIENT_ID", "GOOGLE_SHEETS_CLIENT_SECRET", "GOOGLE_SHEETS_REDIRECT_URI",
-    "GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON",
     "CALLIBRI_API_URL",
 ]
-# SESSION_DOMAIN / DB_URL / MAIL_* намеренно не берём
+# SESSION_DOMAIN / DB_URL / MAIL_* и пути к секретам общего staging намеренно не берём
 forbidden = {"DB_URL", "SESSION_DOMAIN", "MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME", "MAIL_SCHEME"}
 out = {k: src_map[k] for k in take if k in src_map and k not in forbidden}
 out.update({
@@ -190,7 +221,22 @@ PY
     echo "ERROR: DB_DATABASE стенда должен быть ${DB_NAME}" >&2
     exit 1
   fi
+  chown "${STAND_USER}:${STAND_USER}" .env
+  chmod 600 .env
 fi
+
+STAND_ADMIN_PASS=""
+if [[ "${ACTION}" == "up" ]]; then
+  STAND_ADMIN_PASS="$(openssl rand -base64 15 | tr -d '/+=' | head -c 16)"
+fi
+
+sudo -u "${STAND_USER}" -s /bin/bash -H bash -s -- "${APP_DIR}" "${ACTION}" "${COMMIT}" "${STAND_ADMIN_PASS}" <<'USER_APP'
+set -euo pipefail
+APP_DIR="$1"
+ACTION="$2"
+COMMIT="$3"
+STAND_ADMIN_PASS="$4"
+cd "${APP_DIR}"
 
 composer install --no-dev --optimize-autoloader --no-interaction
 
@@ -199,14 +245,13 @@ if [[ "${ACTION}" == "up" ]]; then
   php artisan db:seed --class=RolesTableSeeder --force || true
   php artisan db:seed --class=PermissionSeeder --force || true
   php artisan db:seed --class=IntegrationSeeder --force || true
-  # Админ admin / admin1234 без UserSeeder (там пароль 123123)
   admin_out="$(php artisan tinker --execute="
 \$role = Spatie\\Permission\\Models\\Role::findOrCreate('admin', 'web');
 \$user = App\\Models\\User::query()->firstOrNew(['login' => 'admin']);
 \$user->email = \$user->email ?: 'admin@example.com';
 \$user->first_name = \$user->first_name ?: 'Admin';
 \$user->last_name = \$user->last_name ?: 'Stand';
-\$user->password = 'admin1234';
+\$user->password = '${STAND_ADMIN_PASS}';
 \$user->is_active = true;
 \$user->email_verified_at = \$user->email_verified_at ?: now();
 \$user->save();
@@ -214,7 +259,7 @@ if [[ "${ACTION}" == "up" ]]; then
 echo 'admin_ok';
 ")"
   if ! printf '%s' "${admin_out}" | grep -q 'admin_ok'; then
-    echo "ERROR: не удалось создать admin / admin1234 на стенде" >&2
+    echo "ERROR: не удалось создать admin на стенде" >&2
     printf '%s\n' "${admin_out}" >&2
     exit 1
   fi
@@ -224,9 +269,39 @@ fi
 
 mkdir -p storage/app
 printf '%s\n' "${COMMIT}" > storage/app/deploy-commit.txt
-chown -R www-data:www-data storage bootstrap/cache
-find storage bootstrap/cache -type d -exec chmod 775 {} \;
-find storage bootstrap/cache -type f -exec chmod 664 {} \;
+USER_APP
+
+find "${APP_DIR}/storage" "${APP_DIR}/bootstrap/cache" -type d -exec chmod 775 {} \;
+find "${APP_DIR}/storage" "${APP_DIR}/bootstrap/cache" -type f -exec chmod 664 {} \;
+
+cat > "${FPM_POOL}" <<FPM
+[casini-pr-${PR_NUMBER}]
+user = ${STAND_USER}
+group = ${STAND_USER}
+listen = ${FPM_SOCK}
+listen.owner = www-data
+listen.group = www-data
+listen.mode = 0660
+pm = ondemand
+pm.max_children = 5
+pm.process_idle_timeout = 30s
+php_admin_value[open_basedir] = ${APP_DIR}:/tmp
+FPM
+systemctl reload php8.3-fpm
+
+BASIC_AUTH_PASS=""
+if [[ ! -f "${AUTH_HTPASSWD}" ]]; then
+  BASIC_AUTH_PASS="$(openssl rand -base64 15 | tr -d '/+=' | head -c 16)"
+  python3 - "${AUTH_HTPASSWD}" "team" "${BASIC_AUTH_PASS}" <<'PY'
+import crypt, sys
+path, user, password = sys.argv[1], sys.argv[2], sys.argv[3]
+hashed = crypt.crypt(password, crypt.mksalt(crypt.METHOD_SHA512))
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(f"{user}:{hashed}\n")
+PY
+  chmod 640 "${AUTH_HTPASSWD}"
+  chown root:www-data "${AUTH_HTPASSWD}"
+fi
 
 CERT_LIVE="/etc/letsencrypt/live/${HOST}"
 if [[ -d "${CERT_LIVE}" ]]; then
@@ -254,6 +329,9 @@ server {
     index index.php;
     charset utf-8;
 
+    auth_basic "PR Stand";
+    auth_basic_user_file ${AUTH_HTPASSWD};
+
     location / {
         try_files \$uri \$uri/ /index.php?\$query_string;
     }
@@ -264,7 +342,7 @@ server {
     error_page 404 /index.php;
 
     location ~ \.php\$ {
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_pass unix:${FPM_SOCK};
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
@@ -289,6 +367,9 @@ server {
     index index.php;
     charset utf-8;
 
+    auth_basic "PR Stand";
+    auth_basic_user_file ${AUTH_HTPASSWD};
+
     location / {
         try_files \$uri \$uri/ /index.php?\$query_string;
     }
@@ -299,7 +380,7 @@ server {
     error_page 404 /index.php;
 
     location ~ \.php\$ {
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_pass unix:${FPM_SOCK};
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
         fastcgi_hide_header X-Powered-By;
@@ -324,19 +405,29 @@ if [[ ! -d "/etc/letsencrypt/live/${HOST}" ]]; then
 fi
 
 echo "STAND_OK ${HOST} ${COMMIT}"
+if [[ -n "${STAND_ADMIN_PASS}" ]]; then
+  echo "STAND_ADMIN_CREDENTIALS admin / ${STAND_ADMIN_PASS}"
+fi
+if [[ -n "${BASIC_AUTH_PASS}" ]]; then
+  echo "STAND_BASIC_AUTH team / ${BASIC_AUTH_PASS}"
+fi
 REMOTE
 
 echo "==> public/build"
 rsync -az --delete "${BUILD_WT}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
+ssh "${STAGING_HOST}" "chown -R ${STAND_USER}:www-data ${APP_DIR}/public/build"
 
-echo "==> проверка страницы входа после сборки"
+echo "==> проверка страницы входа после сборки (без auth ожидаем 401)"
 ssh "${STAGING_HOST}" bash -s -- "${HOST}" <<'REMOTE'
 set -euo pipefail
 HOST="$1"
-curl -fsS -o /dev/null "https://${HOST}/login"
-echo "LOGIN_OK ${HOST}"
+HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' "https://${HOST}/login")"
+if [[ "${HTTP_CODE}" != "401" && "${HTTP_CODE}" != "200" ]]; then
+  echo "ERROR: неожиданный HTTP ${HTTP_CODE} для https://${HOST}/login" >&2
+  exit 1
+fi
+echo "LOGIN_OK ${HOST} (http=${HTTP_CODE})"
 REMOTE
 
 echo "OK: https://${HOST} (${COMMIT:0:7})"
-echo "Вход стенда: admin / admin1234"
 echo "Директ/Метрика: через дверь test.casini.ru (нужен OAUTH_BRIDGE_SECRET на тесте и стенде)"

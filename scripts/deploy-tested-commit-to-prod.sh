@@ -11,6 +11,7 @@ PROD_HOST="${PROD_HOST:-root@91.226.83.185}"
 STAGING_APP_DIR="${STAGING_APP_DIR:-/var/www/casini}"
 PROD_APP_DIR="${PROD_APP_DIR:-/home/c3718/casini.ru/www}"
 PROD_RELEASES_DIR="${PROD_RELEASES_DIR:-/home/c3718/casini.ru/releases}"
+PROD_SHARED_DIR="${PROD_SHARED_DIR:-/home/c3718/casini.ru/shared}"
 PROD_WEB_USER="${PROD_WEB_USER:-c3718}"
 PROD_PHP="${PROD_PHP:-/usr/bin/php8.3}"
 PROD_PHP_INI="${PROD_PHP_INI:-/home/c3718/etc/php/php.ini}"
@@ -113,60 +114,116 @@ rsync -az --delete \
 
 ssh "${PROD_HOST}" "mkdir -p ${RELEASE_DIR}/public/build"
 rsync -az "${LOCAL_ARTIFACT}/build.tar.gz" "${PROD_HOST}:${RELEASE_DIR}/build.tar.gz"
-ssh "${PROD_HOST}" bash -s -- "${RELEASE_DIR}" "${PROD_APP_DIR}" "${COMMIT}" "${PROD_WEB_USER}" "${PROD_PHP}" "${PROD_PHP_INI}" <<'REMOTE'
+ssh "${PROD_HOST}" bash -s -- "${RELEASE_DIR}" "${PROD_APP_DIR}" "${PROD_RELEASES_DIR}" "${PROD_SHARED_DIR}" "${COMMIT}" "${PROD_WEB_USER}" "${PROD_PHP}" "${PROD_PHP_INI}" "${ALLOW_DESTRUCTIVE_MIGRATIONS:-0}" <<'REMOTE'
 set -euo pipefail
 RELEASE_DIR="$1"
 WWW_DIR="$2"
-COMMIT="$3"
-WEB_USER="$4"
-PROD_PHP="$5"
-PROD_PHP_INI="$6"
+RELEASES_DIR="$3"
+SHARED_DIR="$4"
+COMMIT="$5"
+WEB_USER="$6"
+PROD_PHP="$7"
+PROD_PHP_INI="$8"
+ALLOW_DESTRUCTIVE="$9"
 PHP=("${PROD_PHP}" -c "${PROD_PHP_INI}")
+
+mkdir -p "${SHARED_DIR}/storage" "${SHARED_DIR}/public"
+
+# Однократная миграция обычной папки www в symlink-структуру shared/ + releases/
+if [[ -d "${WWW_DIR}" && ! -L "${WWW_DIR}" ]]; then
+  if [[ -f "${WWW_DIR}/.env" && ! -f "${SHARED_DIR}/.env" ]]; then
+    cp -a "${WWW_DIR}/.env" "${SHARED_DIR}/.env"
+  fi
+  if [[ -d "${WWW_DIR}/storage" ]]; then
+    rsync -a "${WWW_DIR}/storage/" "${SHARED_DIR}/storage/"
+  fi
+  if [[ -d "${WWW_DIR}/public/fonts" && ! -d "${SHARED_DIR}/public/fonts" ]]; then
+    cp -a "${WWW_DIR}/public/fonts" "${SHARED_DIR}/public/fonts"
+  fi
+  BASELINE_DIR="${RELEASES_DIR}/baseline-$(date +%Y%m%d%H%M%S)"
+  mv "${WWW_DIR}" "${BASELINE_DIR}"
+  ln -sfn "${BASELINE_DIR}" "${WWW_DIR}"
+fi
 
 cd "${RELEASE_DIR}"
 tar -xzf build.tar.gz -C public/build
 rm -f build.tar.gz
 
-# .env и storage прода подключаем ссылками для миграций в боевую базу
-ln -sfn "${WWW_DIR}/.env" "${RELEASE_DIR}/.env"
+ln -sfn "${SHARED_DIR}/.env" "${RELEASE_DIR}/.env"
 if [[ -e "${RELEASE_DIR}/storage" && ! -L "${RELEASE_DIR}/storage" ]]; then
   rm -rf "${RELEASE_DIR}/storage"
 fi
-ln -sfn "${WWW_DIR}/storage" "${RELEASE_DIR}/storage"
+ln -sfn "${SHARED_DIR}/storage" "${RELEASE_DIR}/storage"
+if [[ -d "${SHARED_DIR}/public/fonts" ]]; then
+  rm -rf "${RELEASE_DIR}/public/fonts"
+  ln -sfn "${SHARED_DIR}/public/fonts" "${RELEASE_DIR}/public/fonts"
+fi
 
 COMPOSER_ALLOW_SUPERUSER=1 "${PHP[@]}" "$(command -v composer)" install \
   --no-dev \
   --optimize-autoloader \
   --no-interaction
 
+# Проверка совместимости миграций до их применения
+PRETEND_OUT="$(sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --pretend --force 2>&1 || true)"
+if [[ "${ALLOW_DESTRUCTIVE}" != "1" ]] && printf '%s' "${PRETEND_OUT}" | grep -qiE '\b(drop\s+table|drop\s+column|rename\s+column|drop\s+index)\b'; then
+  echo "ERROR: обнаружены потенциально несовместимые для отката миграции (задайте ALLOW_DESTRUCTIVE_MIGRATIONS=1 после проверки)" >&2
+  printf '%s\n' "${PRETEND_OUT}" >&2
+  exit 1
+fi
+
 sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force
 
-# Копируем релиз в www без .env и storage.
-# public/fonts и .env.bak* не удаляем: их может не быть в релизе.
-rsync -a --delete \
-  --exclude '.env' \
-  --exclude '.env.bak*' \
-  --exclude 'storage' \
-  --exclude 'node_modules' \
-  --exclude '.git' \
-  --exclude 'public/fonts' \
-  "${RELEASE_DIR}/" "${WWW_DIR}/"
+mkdir -p "${SHARED_DIR}/storage/app"
+printf '%s\n' "${COMMIT}" > "${SHARED_DIR}/storage/app/deploy-commit.txt"
 
-mkdir -p "${WWW_DIR}/storage/app"
-printf '%s\n' "${COMMIT}" > "${WWW_DIR}/storage/app/deploy-commit.txt"
+chown -R "${WEB_USER}:${WEB_USER}" "${RELEASE_DIR}/bootstrap/cache" "${RELEASE_DIR}/public/build" "${SHARED_DIR}/storage"
+find "${SHARED_DIR}/storage" "${RELEASE_DIR}/bootstrap/cache" -type d -exec chmod 775 {} \;
+find "${SHARED_DIR}/storage" "${RELEASE_DIR}/bootstrap/cache" -type f -exec chmod 664 {} \;
+
+PREV_RELEASE=""
+if [[ -L "${WWW_DIR}" ]]; then
+  PREV_RELEASE="$(readlink -f "${WWW_DIR}")"
+fi
+printf '%s\n' "${PREV_RELEASE}" > "${SHARED_DIR}/storage/app/deploy-prev-release.txt"
+
+# Атомарное переключение активного релиза
+ln -sfn "${RELEASE_DIR}" "${WWW_DIR}.next"
+mv -Tf "${WWW_DIR}.next" "${WWW_DIR}"
 
 sudo -u "${WEB_USER}" "${PHP[@]}" artisan optimize:clear || true
-
-chown -R "${WEB_USER}:${WEB_USER}" "${WWW_DIR}/storage" "${WWW_DIR}/bootstrap/cache" "${WWW_DIR}/public/build"
-find "${WWW_DIR}/storage" "${WWW_DIR}/bootstrap/cache" -type d -exec chmod 775 {} \;
-find "${WWW_DIR}/storage" "${WWW_DIR}/bootstrap/cache" -type f -exec chmod 664 {} \;
 REMOTE
 
+rollback_prod_release() {
+  echo "WARN: smoke провален — возвращаем предыдущий релиз на проде" >&2
+  ssh "${PROD_HOST}" bash -s -- "${PROD_APP_DIR}" "${PROD_SHARED_DIR}" "${PROD_WEB_USER}" "${PROD_PHP}" "${PROD_PHP_INI}" <<'ROLLBACK'
+set -euo pipefail
+WWW_DIR="$1"
+SHARED_DIR="$2"
+WEB_USER="$3"
+PROD_PHP="$4"
+PROD_PHP_INI="$5"
+PREV_RELEASE="$(tr -d '[:space:]' < "${SHARED_DIR}/storage/app/deploy-prev-release.txt" 2>/dev/null || true)"
+if [[ -n "${PREV_RELEASE}" && -d "${PREV_RELEASE}" ]]; then
+  ln -sfn "${PREV_RELEASE}" "${WWW_DIR}.next"
+  mv -Tf "${WWW_DIR}.next" "${WWW_DIR}"
+  sudo -u "${WEB_USER}" "${PROD_PHP}" -c "${PROD_PHP_INI}" "${WWW_DIR}/artisan" optimize:clear || true
+  echo "ROLLBACK_OK ${PREV_RELEASE}" >&2
+else
+  echo "ERROR: не найден предыдущий релиз для отката" >&2
+fi
+ROLLBACK
+}
+
 echo "==> Smoke login + бейдж SHA"
-curl -fsS -o /dev/null -w "login_http=%{http_code}\n" "https://casini.ru/login"
+if ! curl -fsS -o /dev/null -w "login_http=%{http_code}\n" "https://casini.ru/login"; then
+  rollback_prod_release
+  exit 1
+fi
 SHOWN="$(curl -fsS https://casini.ru/login | grep -oE "${SHORT}" | head -1 || true)"
 if [[ "${SHOWN}" != "${SHORT}" ]]; then
   echo "ERROR: на сайте не виден ожидаемый SHA ${SHORT}" >&2
+  rollback_prod_release
   exit 1
 fi
 
