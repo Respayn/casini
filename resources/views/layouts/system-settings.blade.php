@@ -111,6 +111,7 @@
     @livewireScriptConfig
 
     <x-scripts.yandex-direct-oauth-coordinator />
+    <x-layout.deploy-commit />
 </body>
 
 </html>

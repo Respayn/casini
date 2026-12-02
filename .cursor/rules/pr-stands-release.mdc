@@ -1,0 +1,36 @@
+---
+description: Стенды PR и OAuth-дверь через test.casini.ru
+alwaysApply: true
+---
+
+# Стенды PR
+
+## Роли адресов
+
+| Адрес | Назначение |
+|---|---|
+| `prN.test.casini.ru` | Проверка ветки одного PR. Своя папка `/var/www/casini-pr-N`, своя БД |
+| `test.casini.ru` | Сборка из `master` и дверь OAuth для стендов. Папка `/var/www/casini` |
+| `casini.ru` | Прод (релизы выпускаются текущим способом) |
+
+## Запреты
+
+- На `/var/www/casini` (`test.casini.ru`) **нельзя** точечно накатывать файлы из feature-веток (`scp`/`rsync` кусков кода).
+- Проверка ветки PR — только на `prN.test.casini.ru` через `scripts/pr-stand.sh`.
+
+## Скрипты
+
+```bash
+# DNS (делает человек в панели): A-запись *.test.casini.ru → 193.107.239.233
+
+bash scripts/pr-stand.sh up 22
+bash scripts/pr-stand.sh update 22
+bash scripts/pr-stand.sh down 22
+bash scripts/write-deploy-commit.sh
+```
+
+## OAuth Директ/Метрика на стенде
+
+Дверь: Яндекс возвращает на `test.casini.ru`, тот пересылает код (или отказ `error`) на `prN`.
+Короткий state: номер + хост + провайдер; контекст в кэше стенда.
+Нужен `OAUTH_BRIDGE_SECRET` в `.env` теста и стенда (значение одно). В чат и git не писать.

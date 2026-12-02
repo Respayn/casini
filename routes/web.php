@@ -97,19 +97,20 @@ Route::middleware(['auth'])->group(function () {
     Route::prefix('yandex-direct')->group(function () {
         Route::get('/connect', [YandexDirectOAuthController::class, 'redirect'])
             ->name('yandex_direct.oauth.redirect');
-        Route::get('/callback', [YandexDirectOAuthController::class, 'callback'])
-            ->name('yandex_direct.oauth.callback');
     });
 
     Route::prefix('yandex-metrika')->group(function () {
         Route::get('/connect', [YandexMetrikaAuthController::class, 'redirect'])
             ->name('yandex-metrika.auth');
-
-        Route::get('/callback', [YandexMetrikaAuthController::class, 'callback'])
-            ->name('yandex-metrika.callback');
     });
 
 });
+
+// Callback публичный: дверь стенда prN приходит на test.casini.ru без сессии теста.
+Route::get('/yandex-direct/callback', [YandexDirectOAuthController::class, 'callback'])
+    ->name('yandex_direct.oauth.callback');
+Route::get('/yandex-metrika/callback', [YandexMetrikaAuthController::class, 'callback'])
+    ->name('yandex-metrika.callback');
 
 Route::livewire('/', LandingPage::class)->name('landing');
 Route::livewire('/privacy', PrivacyPage::class)->name('privacy');

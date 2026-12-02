@@ -107,4 +107,18 @@ return [
             'server_key' => env('YANDEX_SMARTCAPTCHA_SERVER_KEY'),
         ],
     ],
+
+    /*
+    | Общий секрет двери OAuth для стендов prN.test.casini.ru.
+    | Нужен только на test и на стендах. На прод не задаём.
+    */
+    'oauth_bridge' => [
+        'secret' => env('OAUTH_BRIDGE_SECRET'),
+        'relay_host' => env('OAUTH_BRIDGE_RELAY_HOST', 'test.casini.ru'),
+        'host_pattern' => env('OAUTH_BRIDGE_HOST_PATTERN', '/^pr[0-9]+\.test\.casini\.ru$/'),
+        'allowed_callback_paths' => [
+            '/yandex-direct/callback',
+            '/yandex-metrika/callback',
+        ],
+    ],
 ];

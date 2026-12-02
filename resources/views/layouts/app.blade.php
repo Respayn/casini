@@ -60,7 +60,8 @@
         </div>
     </div>
 
-    @livewireScriptConfig 
+    @livewireScriptConfig
+    <x-layout.deploy-commit />
 </body>
 
 </html>

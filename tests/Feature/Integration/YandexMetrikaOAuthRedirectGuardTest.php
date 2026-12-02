@@ -29,7 +29,7 @@ class YandexMetrikaOAuthRedirectGuardTest extends TestCase
             'services.yandex_metrika.redirect_uri' => null,
         ]);
 
-        $user = User::factory()->create();
+        $user = User::factory()->create(['is_active' => true]);
         $agency = Agency::factory()->create();
         $user->agencies()->attach($agency->id);
 
@@ -53,7 +53,7 @@ class YandexMetrikaOAuthRedirectGuardTest extends TestCase
             'services.yandex_metrika.redirect_uri' => 'https://example.test/yandex-metrika/callback',
         ]);
 
-        $user = User::factory()->create();
+        $user = User::factory()->create(['is_active' => true]);
         $agency = Agency::factory()->create();
         $user->agencies()->attach($agency->id);
 

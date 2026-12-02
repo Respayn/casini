@@ -1044,3 +1044,29 @@ Alias: `integrations:backfill-direct-spend` (только Direct).
 **Права:** `advertising funds movement` read - экран, edit/full - правка, full - все операции и удаление из ДРС; `... status` и `... invoice` - видимость (read) и изменение (edit/full) колонок «Статус» и «Счет выставлен». Изменение галочек пишет `*_changed_at/by` (подсказка «Изменено: дата (Имя)»). Статус «отправлен» без даты ставит дату отправки = сегодня.
 
 **Уведомление о необработанных:** `drs:notify-unprocessed` ежедневно в 09:00. Поступления 1С старше 3 рабочих дней, не открытые и не отправленные в кабинет: событие `FundsIncomeUnprocessed`, один раз (`unprocessed_notified_at`).
+
+## Стенды PR и OAuth-дверь
+
+### Роли адресов
+
+| Адрес | Роль |
+|---|---|
+| `prN.test.casini.ru` | Стенд одного PR (`/var/www/casini-pr-N`, БД `casini_pr_N`) |
+| `test.casini.ru` | Сборка `master` и дверь OAuth для стендов (`/var/www/casini`) |
+| `casini.ru` | Прод (релизы выпускаются текущим способом) |
+
+DNS: одна A-запись `*.test.casini.ru` → `193.107.239.233` (в панели регистратора). Без неё `prN` не откроется.
+
+На `/var/www/casini` **запрещён** точечный накат файлов из feature-веток. Проверка ветки — только через `scripts/pr-stand.sh`.
+
+Версия в UI: `storage/app/deploy-commit.txt` (или `deploy-commit.txt`) → компонент `x-layout.deploy-commit` (серый короткий SHA справа внизу). Для записи на текущем окружении есть `scripts/write-deploy-commit.sh`.
+
+Стенд `pr-stand.sh`: изолированный пользователь `casini-pr-N`, код передаётся архивом локального проверенного коммита без `git clone` на сервере и без смешивания `|` и heredoc; свой `.env` собирает `casini-pr-N`, целиком с test не копирует. Берёт адрес стенда, новый `APP_KEY`, БД `casini_pr_N`, `QUEUE_CONNECTION=sync`, ключи Директа/Метрики/капчи/Google Таблиц/Callibri и `OAUTH_BRIDGE_SECRET` из `/etc/casini/pr-stand.env`, сессию (`SESSION_DRIVER` / `SESSION_LIFETIME` и соседние без `SESSION_DOMAIN`), кэш, диск, язык. Никогда не берёт `DB_URL`, почту, `SESSION_DOMAIN` и чужой `APP_KEY`. При `up` создаётся `admin` со случайным паролем (выводится в `STAND_ADMIN_CREDENTIALS`), без `UserSeeder`; если админ не создался, скрипт останавливается. Nginx закрыт `auth_basic` (кроме `/.well-known/acme-challenge/` для Certbot); при `update` с уже выпущенным сертификатом Nginx сразу на 443, ошибка Certbot = ошибка скрипта. Сборку `public/build` готовят во worktree SHA ветки: сначала `composer install` (нужен `vendor` для Livewire в Vite), затем `npm run build`, доставляют на стенд от `casini-pr-N` и только потом проверяют `https://prN.../login` (HTTP 200, форма входа и короткий SHA).
+
+### Дверь OAuth для стендов (Директ / Метрика)
+
+Яндекс принимает только `YANDEX_*_REDIRECT_URI` с `test.casini.ru`. На стенде в Яндекс уходит короткий подписанный `state` (номер + хост + провайдер + срок); контекст лежит в кэше стенда 15 минут. Callback на `test` пересылает `code` (или отказ `error`) на `prN` без обмена токенов (гость может только переслать валидную подпись для соответствующего провайдера). Обмен кода на ключи делает стенд/test/prod только для вошедшего пользователя: `state` проверяется на владельца и сессию **до** атомарного погашения в кэше. На test/prod без двери `state` по-прежнему Crypt, внутрь добавлены пользователь, сессия и одноразовый номер.
+
+Переменная: `OAUTH_BRIDGE_SECRET` (только `test` + стенды, не прод). Значение одно и то же; в git/чат не писать.
+
+Скрипты: `scripts/pr-stand.sh`, `scripts/write-deploy-commit.sh`.
