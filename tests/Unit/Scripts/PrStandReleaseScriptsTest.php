@@ -14,7 +14,11 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertIsString($script);
         $this->assertStringContainsString('worktree add', $script);
         $this->assertStringContainsString('deploy-verified.json', $script);
-        $this->assertStringContainsString('deploy-artifacts', $script);
+        $this->assertStringContainsString('DEPLOY_META_DIR', $script);
+        $this->assertStringContainsString('/var/lib/casini-deploy', $script);
+        $this->assertStringContainsString('chown root:root', $script);
+        $this->assertStringContainsString('TEST_LOGIN_URL', $script);
+        $this->assertStringNotContainsString('scp -q "${ROOT_DIR}/scripts/staging-fix-permissions.sh"', $script);
         $this->assertStringContainsString('BUILD_WT', $script);
         $this->assertStringContainsString('deploy-verified-artifact.sh', $script);
         $this->assertStringContainsString('publish_deploy_verified_artifact', $script);
@@ -342,6 +346,13 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('deploy-smoke-probe.txt', $script);
         $this->assertStringContainsString('deploy-prev-commit.txt', $script);
         $this->assertStringContainsString('RESUME_SMOKE_ONLY', $script);
+        $this->assertStringContainsString('PROD_LOCK_DIR', $script);
+        $this->assertStringContainsString('version_compare(PHP_VERSION, "8.3.0"', $script);
+        $this->assertStringContainsString('sudo -u "${WEB_USER}" tar -xzf build.tar.gz', $script);
+        $this->assertStringContainsString('IS_FRESH_INSTALL', $script);
+        $this->assertStringContainsString("printf 'COMPAT_CFG_HOST=%q\\n'", $script);
+        $this->assertStringNotContainsString('${14}', $script);
+        $this->assertStringNotContainsString('GROUP_CONCAT', $script);
         $this->assertStringContainsString('PROD_COMPAT_DB_DATABASE', $script);
         $this->assertStringContainsString('compat-db-guard.sh', $script);
         $this->assertStringContainsString('verify_isolated_compat_db', $script);
@@ -453,9 +464,24 @@ BASH;
         $this->assertNotSame(0, $runGuard('casini_compat', "GRANT ALL PRIVILEGES ON *.* TO 'compat_u'@'localhost'"));
         $this->assertFileDoesNotExist($droppedMarker);
 
-        // 5. Выделенная casini_compat без ролей и без прав на другие схемы — успех.
+        // 5. Неэкранированный wildcard _ в гранте MariaDB/MySQL — отказ до trap/очистки.
+        $this->assertNotSame(0, $runGuard('casini_compat_1', "GRANT USAGE ON *.* TO 'compat_u'@'localhost'\nGRANT ALL PRIVILEGES ON `casini_compat_1`.* TO 'compat_u'@'localhost'"));
+        $this->assertFileDoesNotExist($droppedMarker);
+
+        // 6. Ошибка запроса CURRENT_ROLE() — отказ до trap/очистки.
+        $failRoleBash = 'set -euo pipefail; '.
+            'source '.escapeshellarg($guardLib).'; '.
+            'COMPAT_DB="casini_compat_1"; PROD_DB_NAME="casini_prod"; COMPAT_USER="compat_u"; PROD_DB_USER="prod_u"; COMPAT_CREATED_EPHEMERAL=0; '.
+            'mysql() { if [[ "$*" == *"SHOW GRANTS"* ]]; then printf "%s\n" "GRANT ALL PRIVILEGES ON \`casini\\_compat\\_1\`.* TO \'compat_u\'@\'localhost\'"; return 0; fi; return 1; }; '.
+            'verify_isolated_compat_db';
+        $roleOut = [];
+        $roleCode = 0;
+        exec('bash -c '.escapeshellarg($failRoleBash).' 2>/dev/null', $roleOut, $roleCode);
+        $this->assertNotSame(0, $roleCode);
+
+        // 7. Выделенная casini_compat_1 с экранированным \_ без ролей и без прав на другие схемы — успех.
         @unlink($droppedMarker);
-        $this->assertSame(0, $runGuard('casini_compat', "GRANT USAGE ON *.* TO 'compat_u'@'localhost'\nGRANT ALL PRIVILEGES ON `casini_compat`.* TO 'compat_u'@'localhost'"));
+        $this->assertSame(0, $runGuard('casini_compat_1', "GRANT USAGE ON *.* TO 'compat_u'@'localhost'\nGRANT ALL PRIVILEGES ON `casini\\_compat\\_1`.* TO 'compat_u'@'localhost'"));
     }
 
     #[Test]
@@ -621,6 +647,12 @@ BASH;
         $this->assertStringContainsString('HTTP_CODE}" != "200"', $script);
         $this->assertStringContainsString('userdel "${STAND_USER}"', $script);
         $this->assertStringContainsString('composer install', $script);
+        $this->assertStringContainsString('ALTER USER', $script);
+        $this->assertStringContainsString('DB_NAME_GRANT', $script);
+        $this->assertStringContainsString('acme-challenge', $script);
+        $this->assertStringContainsString('Hash::check', $script);
+        $this->assertStringNotContainsString('git clone', $script);
+        $this->assertStringNotContainsString('/tmp/casini-pr-key.txt', $script);
         $buildPos = strpos($script, 'rsync -az --delete "${BUILD_WT}/public/build/"');
         $loginPos = strpos($script, 'https://${HOST}/login');
         $this->assertNotFalse($buildPos);

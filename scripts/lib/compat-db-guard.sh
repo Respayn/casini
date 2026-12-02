@@ -26,7 +26,10 @@ verify_isolated_compat_db() {
     fi
 
     local current_role
-    current_role="$(MYSQL_PWD="${COMPAT_PASS:-}" mysql -N -h "${COMPAT_HOST:-127.0.0.1}" -P "${COMPAT_PORT:-3306}" -u "${COMPAT_USER}" -e "SELECT CURRENT_ROLE();" 2>/dev/null | tr -d '[:space:]' || true)"
+    if ! current_role="$(MYSQL_PWD="${COMPAT_PASS:-}" mysql -N -h "${COMPAT_HOST:-127.0.0.1}" -P "${COMPAT_PORT:-3306}" -u "${COMPAT_USER}" -e "SELECT CURRENT_ROLE();" 2>/dev/null | tr -d '[:space:]')"; then
+      echo "ERROR: не удалось проверить активную роль пользователя ${COMPAT_USER}" >&2
+      return 1
+    fi
     if [[ -n "${current_role}" && "${current_role}" != "NONE" && "${current_role}" != "NULL" ]]; then
       echo "ERROR: у пользователя ${COMPAT_USER} активна роль (${current_role}), что запрещено для изолированной проверки" >&2
       return 1
@@ -37,6 +40,7 @@ import re
 import sys
 
 compat_db, grants = sys.argv[1], sys.argv[2]
+expected_escaped_db = compat_db.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%")
 lines = [line.strip() for line in grants.splitlines() if line.strip()]
 has_compat_grant = False
 
@@ -55,7 +59,8 @@ for line in lines:
     if not m:
         sys.exit(1)
     db = m.group(1)
-    if db != compat_db:
+    # В MariaDB/MySQL неэкранированный _ или % в имени БД в GRANT работает как wildcard.
+    if db != expected_escaped_db:
         sys.exit(1)
     has_compat_grant = True
 
@@ -63,7 +68,7 @@ if not has_compat_grant:
     sys.exit(1)
 PY
     then
-      echo "ERROR: учётная запись ${COMPAT_USER} имеет лишние права (другие схемы/роли/*.*) или не ограничена ${COMPAT_DB}" >&2
+      echo "ERROR: учётная запись ${COMPAT_USER} имеет лишние права (другие схемы/роли/*.*, неэкранированный wildcard) или не ограничена ${COMPAT_DB}" >&2
       return 1
     fi
   fi

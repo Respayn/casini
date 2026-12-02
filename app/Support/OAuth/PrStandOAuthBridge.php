@@ -153,11 +153,15 @@ final class PrStandOAuthBridge
         ];
     }
 
-    public function shouldRelayToStand(Request $request, string $state): bool
+    public function shouldRelayToStand(Request $request, string $state, ?string $expectedProvider = null): bool
     {
         $envelope = $this->unwrapIfBridge($state);
 
         if ($envelope === null) {
+            return false;
+        }
+
+        if ($expectedProvider !== null && $envelope['provider'] !== $expectedProvider) {
             return false;
         }
 
@@ -169,14 +173,27 @@ final class PrStandOAuthBridge
     /**
      * @param  array{return_host: string, callback_path: string, nonce?: string}  $envelope
      */
-    public function standCallbackUrl(array $envelope, string $code, string $bridgeState): string
-    {
-        $query = http_build_query([
-            'code' => $code,
-            'state' => $bridgeState,
-        ]);
+    public function standCallbackUrl(
+        array $envelope,
+        ?string $code,
+        string $bridgeState,
+        ?string $error = null,
+        ?string $errorDescription = null,
+    ): string {
+        $params = [];
 
-        return 'https://'.$envelope['return_host'].$envelope['callback_path'].'?'.$query;
+        if ($code !== null && $code !== '') {
+            $params['code'] = $code;
+        } elseif ($error !== null && $error !== '') {
+            $params['error'] = $error;
+            if ($errorDescription !== null && $errorDescription !== '') {
+                $params['error_description'] = $errorDescription;
+            }
+        }
+
+        $params['state'] = $bridgeState;
+
+        return 'https://'.$envelope['return_host'].$envelope['callback_path'].'?'.http_build_query($params);
     }
 
     /**
@@ -197,45 +214,6 @@ final class PrStandOAuthBridge
         }
 
         return $this->consumeLocalEncryptedState($request, $state, $provider);
-    }
-
-    /**
-     * @deprecated Use issueState(); kept for older unit tests during transition naming.
-     */
-    public function wrapInnerState(string $innerState, string $returnHost, string $callbackPath): string
-    {
-        // Совместимость тестов: innerState трактуем как nonce, путь → провайдер.
-        $provider = array_search($callbackPath, self::PROVIDER_CALLBACKS, true);
-        if ($provider === false) {
-            $provider = self::PROVIDER_DIRECT;
-        }
-
-        Cache::put($this->contextCacheKey($innerState), [
-            'project_id' => null,
-            'cache_data_id' => null,
-            'popup' => false,
-            'user_id' => 0,
-            'session_id' => '',
-            'nonce' => $innerState,
-            'provider' => $provider,
-        ], self::TTL_SECONDS);
-
-        return $this->wrapShortState($innerState, strtolower($returnHost), $provider);
-    }
-
-    /**
-     * @deprecated Use issueState()
-     */
-    public function encodeStateForRequest(Request $request, string $innerState, string $callbackPath): string
-    {
-        $provider = array_search($callbackPath, self::PROVIDER_CALLBACKS, true) ?: self::PROVIDER_DIRECT;
-        $host = strtolower($request->getHost());
-
-        if (! $this->isConfigured() || ! $this->isPrStandHost($host)) {
-            return $innerState;
-        }
-
-        return $this->wrapShortState($innerState, $host, $provider);
     }
 
     private function wrapShortState(string $nonce, string $returnHost, string $provider): string
@@ -272,13 +250,19 @@ final class PrStandOAuthBridge
         }
 
         $key = $this->contextCacheKey($bridge['nonce']);
-        $payload = Cache::pull($key);
+        $payload = Cache::get($key);
 
         if (! is_array($payload)) {
             throw new RuntimeException('OAuth state is missing or already used.');
         }
 
         $this->assertOwner($request, $payload);
+
+        if (! Cache::add($this->consumedCacheKey($bridge['nonce']), 1, self::TTL_SECONDS)) {
+            throw new RuntimeException('OAuth state is missing or already used.');
+        }
+
+        Cache::forget($key);
 
         return [
             'project_id' => $payload['project_id'] ?? null,
@@ -311,12 +295,19 @@ final class PrStandOAuthBridge
             throw new RuntimeException('OAuth provider mismatch.');
         }
 
+        $this->assertOwner($request, $payload);
+
         $nonce = (string) ($payload['nonce'] ?? '');
-        if ($nonce === '' || ! Cache::pull($this->nonceCacheKey($nonce))) {
+        $nonceKey = $this->nonceCacheKey($nonce);
+        if ($nonce === '' || ! Cache::get($nonceKey)) {
             throw new RuntimeException('OAuth state is missing or already used.');
         }
 
-        $this->assertOwner($request, $payload);
+        if (! Cache::add($this->consumedCacheKey($nonce), 1, self::TTL_SECONDS)) {
+            throw new RuntimeException('OAuth state is missing or already used.');
+        }
+
+        Cache::forget($nonceKey);
 
         return [
             'project_id' => $payload['project_id'] ?? null,
@@ -351,6 +342,11 @@ final class PrStandOAuthBridge
     private function nonceCacheKey(string $nonce): string
     {
         return 'oauth_local_nonce:'.$nonce;
+    }
+
+    private function consumedCacheKey(string $nonce): string
+    {
+        return 'oauth_state_used:'.$nonce;
     }
 
     private function isAllowedReturnHost(string $host): bool

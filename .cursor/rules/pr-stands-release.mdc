@@ -35,11 +35,11 @@ bash scripts/deploy-tested-commit-to-prod.sh <full-sha>
 ```
 
 - `deploy-master-to-test.sh` собирает фронт из worktree точного SHA `origin/master`.
-- После smoke пишет `deploy-verified.json` и архив `storage/app/deploy-artifacts/<sha>.tar.gz`.
-- `deploy-tested-commit-to-prod.sh` берёт этот архив, готовит `/home/c3718/casini.ru/releases/<sha>`, копирует в `www`.
+- После smoke пишет `/var/lib/casini-deploy/deploy-verified.json` и архив `/var/lib/casini-deploy/artifacts/<sha>.tar.gz` (под `root`, без права записи у `www-data`).
+- `deploy-tested-commit-to-prod.sh` берёт этот архив, готовит `/home/c3718/casini.ru/releases/<sha>`, распаковывает фронт от `c3718` и переключает `www` атомарно.
 
 ## OAuth Директ/Метрика на стенде
 
-Дверь: Яндекс возвращает на test.casini.ru, тот пересылает код на prN.
+Дверь: Яндекс возвращает на test.casini.ru, тот пересылает код (или отказ `error`) на prN.
 Короткий state: номер + хост + провайдер; контекст в кэше стенда.
 Нужен `OAUTH_BRIDGE_SECRET` в `.env` теста и стенда (значение одно). В чат и git не писать.

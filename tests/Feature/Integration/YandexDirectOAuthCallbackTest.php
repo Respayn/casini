@@ -274,4 +274,23 @@ class YandexDirectOAuthCallbackTest extends TestCase
 
         $response->assertRedirect(route('login'));
     }
+
+    #[Test]
+    public function test_oauth_callback_popup_access_denied_returns_error_view(): void
+    {
+        $user = User::factory()->create(['is_active' => true]);
+        $issued = $this->issueState($user, [
+            'project_id' => 1,
+            'popup' => 1,
+        ]);
+
+        $response = $this->callbackAs($user, $issued['session_id'], [
+            'error' => 'access_denied',
+            'state' => $issued['state'],
+        ]);
+
+        $response->assertStatus(400);
+        $response->assertViewIs('oauth.yandex-direct-oauth-unconfigured');
+        $response->assertViewHas('message', 'Авторизация в Яндексе отменена.');
+    }
 }

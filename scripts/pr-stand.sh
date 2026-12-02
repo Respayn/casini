@@ -55,7 +55,7 @@ REMOTE
 }
 
 resolve_branch() {
-  gh pr view "${PR_NUMBER}" --json headRefName,url --jq '"\(.headRefName) \(.url)"'
+  (cd "${ROOT_DIR}" && gh pr view "${PR_NUMBER}" --json headRefName,url --jq '"\(.headRefName) \(.url)"')
 }
 
 case "${ACTION}" in
@@ -110,6 +110,37 @@ git -C "${ROOT_DIR}" worktree add --detach "${BUILD_WT}" "${COMMIT}"
   npm run build
 )
 
+echo "==> Подготовка системного пользователя и каталога стенда (${STAND_USER})"
+ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${STAND_USER}" <<'REMOTE'
+set -euo pipefail
+APP_DIR="$1"
+STAND_USER="$2"
+if ! id -u "${STAND_USER}" >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /usr/sbin/nologin "${STAND_USER}"
+fi
+mkdir -p "${APP_DIR}"
+chown "${STAND_USER}:www-data" "${APP_DIR}"
+chmod 750 "${APP_DIR}"
+REMOTE
+
+echo "==> Доставка кода ${COMMIT:0:7} на стенд от имени ${STAND_USER}"
+git -C "${BUILD_WT}" archive --format=tar "${COMMIT}" | ssh "${STAGING_HOST}" "sudo -H -u '${STAND_USER}' /bin/bash -s -- '${APP_DIR}'" <<'SYNC_CODE'
+set -euo pipefail
+APP_DIR="$1"
+TMP_SYNC="${APP_DIR}/.sync-tmp.$$"
+rm -rf "${TMP_SYNC}"
+mkdir -p "${TMP_SYNC}"
+tar -xf - -C "${TMP_SYNC}"
+rsync -a --delete \
+  --exclude='.env' \
+  --exclude='storage' \
+  --exclude='vendor' \
+  --exclude='public/build' \
+  --exclude=".sync-tmp.$$" \
+  "${TMP_SYNC}/" "${APP_DIR}/"
+rm -rf "${TMP_SYNC}"
+SYNC_CODE
+
 echo "==> Поднимаем/обновляем стенд на сервере (изоляция под ${STAND_USER})"
 ssh "${STAGING_HOST}" bash -s -- \
   "${APP_DIR}" "${HOST}" "${DB_NAME}" "${TEST_APP_DIR}" "${BRANCH}" "${COMMIT}" "${ACTION}" "${NGINX_SITE}" "${STAND_USER}" "${FPM_POOL}" "${FPM_SOCK}" "${AUTH_HTPASSWD}" "${PR_NUMBER}" "${PR_STAND_ENV_TEMPLATE}" "${AUTH_CRED_FILE}" \
@@ -130,53 +161,21 @@ AUTH_HTPASSWD="${12}"
 PR_NUMBER="${13}"
 PR_STAND_ENV_TEMPLATE="${14}"
 AUTH_CRED_FILE="${15}"
-REPO_URL="$(git -C "${TEST_APP_DIR}" remote get-url origin)"
 
 if [[ ! -f "${TEST_APP_DIR}/.env" ]]; then
   echo "ERROR: нет ${TEST_APP_DIR}/.env для шаблона стенда" >&2
   exit 1
 fi
 
-if ! id -u "${STAND_USER}" >/dev/null 2>&1; then
-  useradd --system --no-create-home --shell /usr/sbin/nologin "${STAND_USER}"
-fi
-
-mkdir -p "${APP_DIR}"
-chown "${STAND_USER}:www-data" "${APP_DIR}"
-chmod 750 "${APP_DIR}"
-
-sudo -H -u "${STAND_USER}" /bin/bash -s -- "${APP_DIR}" "${REPO_URL}" "${BRANCH}" "${COMMIT}" <<'USER_GIT'
-set -euo pipefail
-APP_DIR="$1"
-REPO_URL="$2"
-BRANCH="$3"
-COMMIT="$4"
-if [[ ! -d "${APP_DIR}/.git" ]]; then
-  git clone "${REPO_URL}" "${APP_DIR}"
-fi
-cd "${APP_DIR}"
-git fetch origin "${BRANCH}"
-git checkout -B "${BRANCH}" "origin/${BRANCH}"
-git reset --hard "${COMMIT}"
-USER_GIT
-
-cd "${APP_DIR}"
-
-# Свой короткий .env стенда (без DB_URL / почты / SESSION_DOMAIN / чужого APP_KEY)
-if [[ ! -f .env ]]; then
-  php -r 'echo "base64:".base64_encode(random_bytes(32)), PHP_EOL;' > /tmp/casini-pr-key.txt
-  APP_KEY="$(cat /tmp/casini-pr-key.txt)"
-  rm -f /tmp/casini-pr-key.txt
-  DB_PASS="$(openssl rand -hex 16)"
-  mysql -e "CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-  mysql -e "CREATE USER IF NOT EXISTS '${DB_NAME}'@'localhost' IDENTIFIED BY '${DB_PASS}';"
-  mysql -e "GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${DB_NAME}'@'localhost'; FLUSH PRIVILEGES;"
-
-  python3 - <<PY
+# Готовим разрешённые настройки окружения от root и передаём в STAND_USER через stdin (root не пишет в APP_DIR).
+ENV_PAYLOAD_JSON="$(python3 - "${TEST_APP_DIR}/.env" "${PR_STAND_ENV_TEMPLATE}" <<'PY'
+import json
 from pathlib import Path
+import sys
 
+test_env_path, tpl_path = Path(sys.argv[1]), Path(sys.argv[2])
 src_map = {}
-for line in Path("${TEST_APP_DIR}/.env").read_text().splitlines():
+for line in test_env_path.read_text().splitlines():
     if not line or line.startswith("#") or "=" not in line:
         continue
     k, _, v = line.partition("=")
@@ -189,7 +188,6 @@ take = [
     "CACHE_STORE", "CACHE_PREFIX", "FILESYSTEM_DISK",
     "APP_LOCALE", "APP_FALLBACK_LOCALE", "APP_FAKER_LOCALE",
 ]
-# SESSION_DOMAIN / DB_URL / MAIL_* и секреты интеграций общего staging намеренно не берём
 forbidden = {"DB_URL", "SESSION_DOMAIN", "MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME", "MAIL_SCHEME"}
 allowed_integration_keys = {
     "YANDEX_DIRECT_CLIENT_ID", "YANDEX_DIRECT_CLIENT_SECRET", "YANDEX_DIRECT_REDIRECT_URI",
@@ -199,21 +197,58 @@ allowed_integration_keys = {
     "GOOGLE_SHEETS_CLIENT_ID", "GOOGLE_SHEETS_CLIENT_SECRET", "GOOGLE_SHEETS_REDIRECT_URI",
     "CALLIBRI_API_URL",
 }
-out = {k: src_map[k] for k in take if k in src_map and k not in forbidden}
-tpl_path = Path("${PR_STAND_ENV_TEMPLATE}")
+
+base_env = {k: src_map[k] for k in take if k in src_map and k not in forbidden}
+tpl_env = {}
 if tpl_path.is_file():
     for line in tpl_path.read_text().splitlines():
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, _, v = line.partition("=")
         if k in allowed_integration_keys:
-            out[k] = v
+            tpl_env[k] = v
+
+print(json.dumps({"base": base_env, "tpl": tpl_env}))
+PY
+)"
+
+DB_PASS=""
+if ! sudo -H -u "${STAND_USER}" test -f "${APP_DIR}/.env"; then
+  DB_PASS="$(openssl rand -hex 16)"
+  DB_NAME_GRANT="${DB_NAME//_/\\_}"
+  DB_NAME_GRANT="${DB_NAME_GRANT//%/\\%}"
+  mysql -e "CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+  mysql -e "CREATE USER IF NOT EXISTS '${DB_NAME}'@'localhost' IDENTIFIED BY '${DB_PASS}';"
+  mysql -e "ALTER USER '${DB_NAME}'@'localhost' IDENTIFIED BY '${DB_PASS}';"
+  mysql -e "GRANT ALL PRIVILEGES ON \`${DB_NAME_GRANT}\`.* TO '${DB_NAME}'@'localhost'; FLUSH PRIVILEGES;"
+fi
+
+# Свой короткий .env стенда собирает сам STAND_USER (без DB_URL / почты / SESSION_DOMAIN / чужого APP_KEY).
+printf '%s\n' "${ENV_PAYLOAD_JSON}" | sudo -H -u "${STAND_USER}" /bin/bash -s -- "${APP_DIR}" "${HOST}" "${DB_NAME}" "${DB_PASS}" <<'USER_ENV'
+set -euo pipefail
+APP_DIR="$1"
+HOST="$2"
+DB_NAME="$3"
+DB_PASS="$4"
+ENV_JSON="$(cat)"
+cd "${APP_DIR}"
+
+if [[ ! -f .env ]]; then
+  APP_KEY="$(php -r 'echo "base64:".base64_encode(random_bytes(32)), PHP_EOL;')"
+  python3 - "${HOST}" "${DB_NAME}" "${DB_PASS}" "${APP_KEY}" "${ENV_JSON}" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+host, db_name, db_pass, app_key, payload = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], json.loads(sys.argv[5])
+out = dict(payload.get("base", {}))
+out.update(payload.get("tpl", {}))
 out.update({
-    "APP_URL": "https://${HOST}",
-    "APP_KEY": """${APP_KEY}""",
-    "DB_DATABASE": "${DB_NAME}",
-    "DB_USERNAME": "${DB_NAME}",
-    "DB_PASSWORD": "${DB_PASS}",
+    "APP_URL": f"https://{host}",
+    "APP_KEY": app_key,
+    "DB_DATABASE": db_name,
+    "DB_USERNAME": db_name,
+    "DB_PASSWORD": db_pass,
     "QUEUE_CONNECTION": "sync",
 })
 text = "\n".join(f"{k}={v}" for k, v in out.items()) + "\n"
@@ -221,28 +256,17 @@ if "DB_URL=" in text:
     raise SystemExit("DB_URL must not leak into stand .env")
 if "SESSION_DOMAIN=" in text:
     raise SystemExit("SESSION_DOMAIN must not leak into stand .env")
-if "DB_DATABASE=${DB_NAME}" not in text:
+if f"DB_DATABASE={db_name}" not in text:
     raise SystemExit("DB_DATABASE for stand is wrong")
 Path(".env").write_text(text)
 PY
-  if grep -q '^DB_URL=' .env; then
-    echo "ERROR: DB_URL попал в .env стенда" >&2
-    exit 1
-  fi
-  if grep -q '^SESSION_DOMAIN=' .env; then
-    echo "ERROR: SESSION_DOMAIN попал в .env стенда" >&2
-    exit 1
-  fi
-  if ! grep -q "^DB_DATABASE=${DB_NAME}$" .env; then
-    echo "ERROR: DB_DATABASE стенда должен быть ${DB_NAME}" >&2
-    exit 1
-  fi
-  chown "${STAND_USER}:${STAND_USER}" .env
-  chmod 600 .env
 else
-  python3 - <<PY
+  python3 - "${HOST}" "${DB_NAME}" "${ENV_JSON}" <<'PY'
+import json
 from pathlib import Path
+import sys
 
+host, db_name, payload = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 env_path = Path(".env")
 cur_map = {}
 for line in env_path.read_text().splitlines():
@@ -260,36 +284,33 @@ legacy_shared_keys = {
     "GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON",
     "CALLIBRI_API_URL",
 }
-allowed_integration_keys = {
-    "YANDEX_DIRECT_CLIENT_ID", "YANDEX_DIRECT_CLIENT_SECRET", "YANDEX_DIRECT_REDIRECT_URI",
-    "YANDEX_METRIKA_CLIENT_ID", "YANDEX_METRIKA_CLIENT_SECRET", "YANDEX_METRIKA_REDIRECT_URI",
-    "OAUTH_BRIDGE_SECRET",
-    "YANDEX_SMARTCAPTCHA_ENABLED", "YANDEX_SMARTCAPTCHA_CLIENT_KEY", "YANDEX_SMARTCAPTCHA_SERVER_KEY",
-    "GOOGLE_SHEETS_CLIENT_ID", "GOOGLE_SHEETS_CLIENT_SECRET", "GOOGLE_SHEETS_REDIRECT_URI",
-    "CALLIBRI_API_URL",
-}
 forbidden = {"DB_URL", "SESSION_DOMAIN", "MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME", "MAIL_SCHEME"}
 for k in list(cur_map.keys()):
     if k in legacy_shared_keys or k in forbidden:
         cur_map.pop(k, None)
 
-tpl_path = Path("${PR_STAND_ENV_TEMPLATE}")
-if tpl_path.is_file():
-    for line in tpl_path.read_text().splitlines():
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, _, v = line.partition("=")
-        if k in allowed_integration_keys:
-            cur_map[k] = v
-
-cur_map["APP_URL"] = "https://${HOST}"
-cur_map["DB_DATABASE"] = "${DB_NAME}"
+cur_map.update(payload.get("tpl", {}))
+cur_map["APP_URL"] = f"https://{host}"
+cur_map["DB_DATABASE"] = db_name
 cur_map["QUEUE_CONNECTION"] = "sync"
 env_path.write_text("\n".join(f"{k}={v}" for k, v in cur_map.items()) + "\n")
 PY
-  chown "${STAND_USER}:${STAND_USER}" .env
-  chmod 600 .env
 fi
+
+if grep -q '^DB_URL=' .env; then
+  echo "ERROR: DB_URL попал в .env стенда" >&2
+  exit 1
+fi
+if grep -q '^SESSION_DOMAIN=' .env; then
+  echo "ERROR: SESSION_DOMAIN попал в .env стенда" >&2
+  exit 1
+fi
+if ! grep -q "^DB_DATABASE=${DB_NAME}$" .env; then
+  echo "ERROR: DB_DATABASE стенда должен быть ${DB_NAME}" >&2
+  exit 1
+fi
+chmod 600 .env
+USER_ENV
 
 STAND_ADMIN_PASS=""
 if [[ "${ACTION}" == "up" ]]; then
@@ -322,7 +343,7 @@ if [[ "${ACTION}" == "up" ]]; then
 \$user->email_verified_at = \$user->email_verified_at ?: now();
 \$user->save();
 \$user->syncRoles(['admin']);
-echo 'admin_ok';
+echo Illuminate\\Support\\Facades\\Hash::check('${STAND_ADMIN_PASS}', \$user->fresh()->password) ? 'admin_ok' : 'admin_fail';
 ")"
   if ! printf '%s' "${admin_out}" | grep -q 'admin_ok'; then
     echo "ERROR: не удалось создать admin на стенде" >&2
@@ -333,12 +354,11 @@ else
   php artisan migrate --force
 fi
 
-mkdir -p storage/app
+mkdir -p storage/app storage/framework/views/livewire/classes storage/framework/views/livewire/views bootstrap/cache
 printf '%s\n' "${COMMIT}" > storage/app/deploy-commit.txt
+find storage bootstrap/cache -type d -exec chmod 775 {} \;
+find storage bootstrap/cache -type f -exec chmod 664 {} \;
 USER_APP
-
-find "${APP_DIR}/storage" "${APP_DIR}/bootstrap/cache" -type d -exec chmod 775 {} \;
-find "${APP_DIR}/storage" "${APP_DIR}/bootstrap/cache" -type f -exec chmod 664 {} \;
 
 cat > "${FPM_POOL}" <<FPM
 [casini-pr-${PR_NUMBER}]
@@ -400,6 +420,11 @@ server {
     auth_basic "PR Stand";
     auth_basic_user_file ${AUTH_HTPASSWD};
 
+    location ^~ /.well-known/acme-challenge/ {
+        auth_basic off;
+        allow all;
+    }
+
     location / {
         try_files \$uri \$uri/ /index.php?\$query_string;
     }
@@ -437,6 +462,11 @@ server {
 
     auth_basic "PR Stand";
     auth_basic_user_file ${AUTH_HTPASSWD};
+
+    location ^~ /.well-known/acme-challenge/ {
+        auth_basic off;
+        allow all;
+    }
 
     location / {
         try_files \$uri \$uri/ /index.php?\$query_string;
@@ -485,18 +515,29 @@ echo "==> public/build"
 rsync -az --delete "${BUILD_WT}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
 ssh "${STAGING_HOST}" "chown -R ${STAND_USER}:www-data ${APP_DIR}/public/build"
 
-echo "==> проверка страницы входа после сборки (HTTP 200 с Basic Auth)"
-ssh "${STAGING_HOST}" bash -s -- "${HOST}" "${AUTH_CRED_FILE}" <<'REMOTE'
+echo "==> проверка страницы входа после сборки (HTTP 200 + форма + SHA ${COMMIT:0:7})"
+ssh "${STAGING_HOST}" bash -s -- "${HOST}" "${AUTH_CRED_FILE}" "${COMMIT:0:7}" <<'REMOTE'
 set -euo pipefail
 HOST="$1"
 AUTH_CRED_FILE="$2"
+SHORT_SHA="$3"
 CRED="$(tr -d '\r\n' < "${AUTH_CRED_FILE}")"
-HTTP_CODE="$(curl -fsS -u "${CRED}" -o /dev/null -w '%{http_code}' "https://${HOST}/login")"
+LOGIN_HTML="$(mktemp)"
+trap 'rm -f "${LOGIN_HTML}"' EXIT
+HTTP_CODE="$(curl -fsS -u "${CRED}" -o "${LOGIN_HTML}" -w '%{http_code}' "https://${HOST}/login")"
 if [[ "${HTTP_CODE}" != "200" ]]; then
   echo "ERROR: ожидался HTTP 200 для https://${HOST}/login, получен ${HTTP_CODE}" >&2
   exit 1
 fi
-echo "LOGIN_OK ${HOST} (http=${HTTP_CODE})"
+if ! grep -qE 'wire:submit\.prevent="login"|\$wire\.login\(\)' "${LOGIN_HTML}"; then
+  echo "ERROR: на странице входа https://${HOST}/login не найдена форма Livewire" >&2
+  exit 1
+fi
+if ! grep -qF "${SHORT_SHA}" "${LOGIN_HTML}"; then
+  echo "ERROR: на странице входа https://${HOST}/login не виден SHA ${SHORT_SHA}" >&2
+  exit 1
+fi
+echo "LOGIN_OK ${HOST} (http=${HTTP_CODE}, sha=${SHORT_SHA})"
 REMOTE
 
 echo "OK: https://${HOST} (${COMMIT:0:7})"

@@ -10,7 +10,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "${ROOT_DIR}/scripts/lib/compat-db-guard.sh"
 STAGING_HOST="${STAGING_HOST:-root@193.107.239.233}"
 PROD_HOST="${PROD_HOST:-root@91.226.83.185}"
-STAGING_APP_DIR="${STAGING_APP_DIR:-/var/www/casini}"
+STAGING_DEPLOY_META_DIR="${STAGING_DEPLOY_META_DIR:-/var/lib/casini-deploy}"
 PROD_APP_DIR="${PROD_APP_DIR:-/home/c3718/casini.ru/www}"
 PROD_RELEASES_DIR="${PROD_RELEASES_DIR:-/home/c3718/casini.ru/releases}"
 PROD_SHARED_DIR="${PROD_SHARED_DIR:-/home/c3718/casini.ru/shared}"
@@ -22,10 +22,16 @@ PROD_COMPAT_DB_PASSWORD="${PROD_COMPAT_DB_PASSWORD:-}"
 PROD_WEB_USER="${PROD_WEB_USER:-c3718}"
 PROD_PHP="${PROD_PHP:-/usr/bin/php8.3}"
 PROD_PHP_INI="${PROD_PHP_INI:-/home/c3718/etc/php/php.ini}"
+RUN_ID="${RUN_ID:-$(date +%s)-$$-${RANDOM}}"
+PROD_LOCK_DIR="${PROD_LOCK_DIR:-/var/lock/casini-deploy-prod.lock}"
+LOCK_HELD=0
 BUILD_WT=""
 LOCAL_ARTIFACT=""
 
 cleanup() {
+  if [[ "${LOCK_HELD}" == "1" ]]; then
+    ssh "${PROD_HOST}" "if [[ -f '${PROD_LOCK_DIR}/run_id' ]] && [[ \"\$(cat '${PROD_LOCK_DIR}/run_id' 2>/dev/null)\" == '${RUN_ID}' ]]; then rm -rf '${PROD_LOCK_DIR}'; fi" >/dev/null 2>&1 || true
+  fi
   if [[ -n "${BUILD_WT}" && -d "${BUILD_WT}" ]]; then
     git -C "${ROOT_DIR}" worktree remove --force "${BUILD_WT}" >/dev/null 2>&1 || rm -rf "${BUILD_WT}"
   fi
@@ -51,7 +57,7 @@ fi
 
 echo "==> Читаем deploy-verified.json с test"
 LOCAL_ARTIFACT="$(mktemp -d "${TMPDIR:-/tmp}/casini-prod-artifact.XXXXXX")"
-scp -q "${STAGING_HOST}:${STAGING_APP_DIR}/storage/app/deploy-verified.json" "${LOCAL_ARTIFACT}/deploy-verified.json"
+scp -q "${STAGING_HOST}:${STAGING_DEPLOY_META_DIR}/deploy-verified.json" "${LOCAL_ARTIFACT}/deploy-verified.json"
 VERIFIED_COMMIT="$(python3 - <<PY
 import json
 print(json.load(open("${LOCAL_ARTIFACT}/deploy-verified.json"))["commit"])
@@ -68,7 +74,7 @@ if [[ "${VERIFIED_COMMIT}" != "${COMMIT}" ]]; then
 fi
 
 echo "==> Скачиваем архив фронта ${SHORT}"
-scp -q "${STAGING_HOST}:${STAGING_APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz" "${LOCAL_ARTIFACT}/build.tar.gz"
+scp -q "${STAGING_HOST}:${STAGING_DEPLOY_META_DIR}/artifacts/${COMMIT}.tar.gz" "${LOCAL_ARTIFACT}/build.tar.gz"
 ACTUAL_SUM="$(shasum -a 256 "${LOCAL_ARTIFACT}/build.tar.gz" | awk '{print $1}')"
 if [[ "${ACTUAL_SUM}" != "${VERIFIED_SUM}" ]]; then
   echo "ERROR: контрольная сумма архива не совпала" >&2
@@ -76,6 +82,21 @@ if [[ "${ACTUAL_SUM}" != "${VERIFIED_SUM}" ]]; then
   echo "actual=${ACTUAL_SUM}" >&2
   exit 1
 fi
+
+echo "==> Блокировка выкладки на прод (run_id=${RUN_ID})"
+ssh "${PROD_HOST}" bash -s -- "${PROD_LOCK_DIR}" "${RUN_ID}" <<'REMOTE'
+set -euo pipefail
+PROD_LOCK_DIR="$1"
+RUN_ID="$2"
+mkdir -p "$(dirname "${PROD_LOCK_DIR}")"
+if ! mkdir "${PROD_LOCK_DIR}" 2>/dev/null; then
+  HOLDER="$(cat "${PROD_LOCK_DIR}/run_id" 2>/dev/null || echo 'unknown')"
+  echo "ERROR: выкладка на прод уже выполняется другим запуском (lock=${PROD_LOCK_DIR}, run_id=${HOLDER})" >&2
+  exit 1
+fi
+printf '%s\n' "${RUN_ID}" > "${PROD_LOCK_DIR}/run_id"
+REMOTE
+LOCK_HELD=1
 
 echo "==> Проверка: этот SHA ещё не выложен и не подтверждён smoke на проде"
 PROD_COMMIT="$(ssh "${PROD_HOST}" "if [[ -f ${PROD_APP_DIR}/storage/app/deploy-commit.txt ]]; then tr -d '[:space:]' < ${PROD_APP_DIR}/storage/app/deploy-commit.txt; fi" || true)"
@@ -97,7 +118,7 @@ if [[ "${PROD_COMMIT}" == "${COMMIT}" ]]; then
 fi
 
 if [[ "${RESUME_SMOKE_ONLY}" != "1" ]]; then
-echo "==> Проверка PHP CLI на проде (нужен 8.2+)"
+echo "==> Проверка PHP CLI на проде (нужен 8.3+)"
 ssh "${PROD_HOST}" bash -s -- "${PROD_PHP}" "${PROD_PHP_INI}" <<'REMOTE'
 set -euo pipefail
 PROD_PHP="$1"
@@ -110,7 +131,7 @@ if [[ ! -f "${PROD_PHP_INI}" ]]; then
   echo "ERROR: нет ${PROD_PHP_INI}" >&2
   exit 2
 fi
-"${PROD_PHP}" -c "${PROD_PHP_INI}" -r 'echo "php=".PHP_VERSION."\n"; exit(version_compare(PHP_VERSION, "8.2.0", "<") ? 2 : 0);'
+"${PROD_PHP}" -c "${PROD_PHP_INI}" -r 'echo "php=".PHP_VERSION."\n"; exit(version_compare(PHP_VERSION, "8.3.0", "<") ? 2 : 0);'
 REMOTE
 
 echo "==> Worktree кода ${SHORT} (без checkout рабочей копии)"
@@ -132,25 +153,30 @@ ssh "${PROD_HOST}" "mkdir -p ${RELEASE_DIR}/public/build"
 rsync -az "${LOCAL_ARTIFACT}/build.tar.gz" "${PROD_HOST}:${RELEASE_DIR}/build.tar.gz"
 {
   echo "set -euo pipefail"
+  printf 'RELEASE_DIR=%q\n' "${RELEASE_DIR}"
+  printf 'WWW_DIR=%q\n' "${PROD_APP_DIR}"
+  printf 'RELEASES_DIR=%q\n' "${PROD_RELEASES_DIR}"
+  printf 'SHARED_DIR=%q\n' "${PROD_SHARED_DIR}"
+  printf 'COMMIT=%q\n' "${COMMIT}"
+  printf 'WEB_USER=%q\n' "${PROD_WEB_USER}"
+  printf 'PROD_PHP=%q\n' "${PROD_PHP}"
+  printf 'PROD_PHP_INI=%q\n' "${PROD_PHP_INI}"
+  printf 'ALLOW_DESTRUCTIVE=%q\n' "${ALLOW_DESTRUCTIVE_MIGRATIONS:-0}"
+  printf 'COMPAT_CFG_HOST=%q\n' "${PROD_COMPAT_DB_HOST}"
+  printf 'COMPAT_CFG_PORT=%q\n' "${PROD_COMPAT_DB_PORT}"
+  printf 'COMPAT_CFG_DB=%q\n' "${PROD_COMPAT_DB_DATABASE}"
+  printf 'COMPAT_CFG_USER=%q\n' "${PROD_COMPAT_DB_USERNAME}"
+  printf 'COMPAT_CFG_PASS=%q\n' "${PROD_COMPAT_DB_PASSWORD}"
   declare -f verify_isolated_compat_db
   cat <<'REMOTE'
-RELEASE_DIR="$1"
-WWW_DIR="$2"
-RELEASES_DIR="$3"
-SHARED_DIR="$4"
-COMMIT="$5"
-WEB_USER="$6"
-PROD_PHP="$7"
-PROD_PHP_INI="$8"
-ALLOW_DESTRUCTIVE="$9"
-COMPAT_CFG_HOST="${10}"
-COMPAT_CFG_PORT="${11}"
-COMPAT_CFG_DB="${12}"
-COMPAT_CFG_USER="${13}"
-COMPAT_CFG_PASS="${14}"
 PHP=("${PROD_PHP}" -c "${PROD_PHP_INI}")
 
 mkdir -p "${SHARED_DIR}/storage/app/public" "${SHARED_DIR}/public"
+
+IS_FRESH_INSTALL=0
+if [[ ! -e "${WWW_DIR}" && ! -L "${WWW_DIR}" ]]; then
+  IS_FRESH_INSTALL=1
+fi
 
 # Однократная миграция обычной папки www в symlink-структуру shared/ + releases/
 if [[ -d "${WWW_DIR}" && ! -L "${WWW_DIR}" ]]; then
@@ -169,7 +195,8 @@ if [[ -d "${WWW_DIR}" && ! -L "${WWW_DIR}" ]]; then
 fi
 
 cd "${RELEASE_DIR}"
-tar -xzf build.tar.gz -C public/build
+chown "${WEB_USER}:${WEB_USER}" "${RELEASE_DIR}/public/build" "${RELEASE_DIR}/build.tar.gz"
+sudo -u "${WEB_USER}" tar -xzf build.tar.gz -C public/build
 rm -f build.tar.gz
 
 ln -sfn "${SHARED_DIR}/.env" "${RELEASE_DIR}/.env"
@@ -188,23 +215,16 @@ COMPOSER_ALLOW_SUPERUSER=1 "${PHP[@]}" "$(command -v composer)" install \
   --optimize-autoloader \
   --no-interaction
 
-# Проверка совместимости миграций до их применения (включая синтаксис MySQL MODIFY/CHANGE без слова COLUMN)
-if ! PRETEND_OUT="$(sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --pretend --force 2>&1)"; then
-  echo "ERROR: ошибка предварительной проверки миграций (migrate --pretend)" >&2
-  printf '%s\n' "${PRETEND_OUT}" >&2
-  exit 1
-fi
-if [[ "${ALLOW_DESTRUCTIVE}" != "1" ]] && printf '%s' "${PRETEND_OUT}" | grep -qiE '\b(drop\s+(table|column|index|foreign|primary)|rename\s+(table|to|column))\b|\balter\s+table\b.*\b(drop|rename|change|modify)\b'; then
-  echo "ERROR: обнаружены потенциально несовместимые для отката миграции (задайте ALLOW_DESTRUCTIVE_MIGRATIONS=1 после проверки)" >&2
-  printf '%s\n' "${PRETEND_OUT}" >&2
-  exit 1
-fi
-
 PREV_RELEASE=""
 if [[ -L "${WWW_DIR}" ]]; then
-  PREV_RELEASE="$(readlink -f "${WWW_DIR}")"
+  PREV_RELEASE="$(readlink -f "${WWW_DIR}" || true)"
 fi
-if [[ -n "${PREV_RELEASE}" && -f "${PREV_RELEASE}/artisan" && -f "${PREV_RELEASE}/vendor/autoload.php" ]]; then
+if [[ "${IS_FRESH_INSTALL}" != "1" ]]; then
+  if [[ -z "${PREV_RELEASE}" || ! -f "${PREV_RELEASE}/artisan" || ! -f "${PREV_RELEASE}/vendor/autoload.php" ]]; then
+    echo "ERROR: не найден рабочий предыдущий релиз (${WWW_DIR} -> ${PREV_RELEASE:-none}), проверка совместимости БД невозможна" >&2
+    exit 1
+  fi
+
   COMPAT_ID="$(date +%s)_$$"
   COMPAT_DUMP=""
   COMPAT_CFG=""
@@ -261,19 +281,26 @@ PY
   verify_isolated_compat_db
 
   drop_compat_tables() {
-    local tables
-    tables="$(MYSQL_PWD="${COMPAT_PASS}" mysql -N -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -u "${COMPAT_USER}" "${COMPAT_DB}" \
-      -e "SELECT GROUP_CONCAT(CONCAT('\`', table_name, '\`')) FROM information_schema.tables WHERE table_schema = '${COMPAT_DB}';" 2>/dev/null || true)"
-    if [[ -n "${tables}" && "${tables}" != "NULL" ]]; then
-      MYSQL_PWD="${COMPAT_PASS}" mysql -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -u "${COMPAT_USER}" "${COMPAT_DB}" \
-        -e "SET FOREIGN_KEY_CHECKS=0; DROP TABLE IF EXISTS ${tables}; SET FOREIGN_KEY_CHECKS=1;" >/dev/null 2>&1 || true
+    local tbl
+    local table_list
+    table_list="$(MYSQL_PWD="${COMPAT_PASS}" mysql -N -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -u "${COMPAT_USER}" "${COMPAT_DB}" \
+      -e "SELECT table_name FROM information_schema.tables WHERE table_schema = '${COMPAT_DB}';" 2>/dev/null || true)"
+    if [[ -n "${table_list}" ]]; then
+      {
+        echo "SET FOREIGN_KEY_CHECKS=0;"
+        while IFS= read -r tbl; do
+          [[ -n "${tbl}" ]] || continue
+          printf 'DROP TABLE IF EXISTS `%s`;\n' "${tbl//\`/\`\`}"
+        done <<< "${table_list}"
+        echo "SET FOREIGN_KEY_CHECKS=1;"
+      } | MYSQL_PWD="${COMPAT_PASS}" mysql -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -u "${COMPAT_USER}" "${COMPAT_DB}" >/dev/null 2>&1 || true
     fi
   }
 
   cleanup_compat_env() {
     rm -f "${COMPAT_DUMP}" "${COMPAT_CFG}" "${COMPAT_ROUTES}" "${COMPAT_EVENTS}"
     if [[ "${COMPAT_CREATED_EPHEMERAL}" == "1" && -n "${COMPAT_DB}" ]]; then
-      mysql -e "DROP DATABASE IF EXISTS \`${COMPAT_DB}\`; DROP USER IF EXISTS '${COMPAT_USER}'@'localhost'; DROP USER IF EXISTS '${COMPAT_USER}'@'%';" >/dev/null 2>&1 || true
+      mysql -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -e "DROP DATABASE IF EXISTS \`${COMPAT_DB}\`; DROP USER IF EXISTS '${COMPAT_USER}'@'localhost'; DROP USER IF EXISTS '${COMPAT_USER}'@'%';" >/dev/null 2>&1 || true
     elif [[ -n "${COMPAT_DB}" && -n "${COMPAT_USER}" ]]; then
       drop_compat_tables
     fi
@@ -292,8 +319,10 @@ PY
     --single-transaction "${PROD_DB_NAME}" migrations >> "${COMPAT_DUMP}"
 
   if [[ "${COMPAT_CREATED_EPHEMERAL}" == "1" ]]; then
-    # Создание/удаление временной БД идёт через системный mysql-клиент, без админ-прав у PROD_DB_USER.
-    mysql -e "CREATE DATABASE \`${COMPAT_DB}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER '${COMPAT_USER}'@'localhost' IDENTIFIED BY '${COMPAT_PASS}'; CREATE USER '${COMPAT_USER}'@'%' IDENTIFIED BY '${COMPAT_PASS}'; GRANT ALL PRIVILEGES ON \`${COMPAT_DB}\`.* TO '${COMPAT_USER}'@'localhost'; GRANT ALL PRIVILEGES ON \`${COMPAT_DB}\`.* TO '${COMPAT_USER}'@'%'; FLUSH PRIVILEGES;"
+    COMPAT_DB_GRANT="${COMPAT_DB//_/\\_}"
+    COMPAT_DB_GRANT="${COMPAT_DB_GRANT//%/\\%}"
+    # Создание/удаление временной БД идёт через системный mysql-клиент на том же хосте/порту, без админ-прав у PROD_DB_USER.
+    mysql -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -e "CREATE DATABASE \`${COMPAT_DB}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER '${COMPAT_USER}'@'localhost' IDENTIFIED BY '${COMPAT_PASS}'; CREATE USER '${COMPAT_USER}'@'%' IDENTIFIED BY '${COMPAT_PASS}'; GRANT ALL PRIVILEGES ON \`${COMPAT_DB_GRANT}\`.* TO '${COMPAT_USER}'@'localhost'; GRANT ALL PRIVILEGES ON \`${COMPAT_DB_GRANT}\`.* TO '${COMPAT_USER}'@'%'; FLUSH PRIVILEGES;"
   else
     drop_compat_tables
   fi
@@ -380,6 +409,18 @@ PY
   trap - EXIT
 fi
 
+# Проверка совместимости миграций до их применения на боевой БД (после изолированной compat-проверки)
+if ! PRETEND_OUT="$(sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --pretend --force 2>&1)"; then
+  echo "ERROR: ошибка предварительной проверки миграций (migrate --pretend)" >&2
+  printf '%s\n' "${PRETEND_OUT}" >&2
+  exit 1
+fi
+if [[ "${ALLOW_DESTRUCTIVE}" != "1" ]] && printf '%s' "${PRETEND_OUT}" | grep -qiE '\b(drop\s+(table|column|index|foreign|primary)|rename\s+(table|to|column))\b|\balter\s+table\b.*\b(drop|rename|change|modify)\b'; then
+  echo "ERROR: обнаружены потенциально несовместимые для отката миграции (задайте ALLOW_DESTRUCTIVE_MIGRATIONS=1 после проверки)" >&2
+  printf '%s\n' "${PRETEND_OUT}" >&2
+  exit 1
+fi
+
 sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force
 
 mkdir -p "${SHARED_DIR}/storage/app/public"
@@ -405,7 +446,7 @@ mv -Tf "${WWW_DIR}.next" "${WWW_DIR}"
 
 sudo -u "${WEB_USER}" "${PHP[@]}" artisan optimize:clear || true
 REMOTE
-} | ssh "${PROD_HOST}" bash -s -- "${RELEASE_DIR}" "${PROD_APP_DIR}" "${PROD_RELEASES_DIR}" "${PROD_SHARED_DIR}" "${COMMIT}" "${PROD_WEB_USER}" "${PROD_PHP}" "${PROD_PHP_INI}" "${ALLOW_DESTRUCTIVE_MIGRATIONS:-0}" "${PROD_COMPAT_DB_HOST}" "${PROD_COMPAT_DB_PORT}" "${PROD_COMPAT_DB_DATABASE}" "${PROD_COMPAT_DB_USERNAME}" "${PROD_COMPAT_DB_PASSWORD}"
+} | ssh "${PROD_HOST}" bash -s
 fi
 
 rollback_prod_release() {

@@ -73,21 +73,33 @@ class YandexMetrikaAuthController extends Controller
 
     public function callback(Request $request)
     {
-        $stateParam = $request->input('state');
+        $stateParam = $request->query('state');
 
-        if (! $stateParam) {
+        if (! is_string($stateParam) || $stateParam === '') {
             return redirect()->route('login')->with('error', 'Отсутствует параметр состояния.');
         }
 
-        if ($this->oauthBridge->shouldRelayToStand($request, $stateParam)) {
-            $envelope = $this->oauthBridge->unwrapIfBridge($stateParam);
-            $code = (string) $request->input('code');
+        $rawCode = $request->query('code');
+        $code = is_string($rawCode) ? $rawCode : '';
+        $rawError = $request->query('error');
+        $error = is_string($rawError) ? $rawError : '';
+        $rawErrorDescription = $request->query('error_description');
+        $errorDescription = is_string($rawErrorDescription) ? $rawErrorDescription : '';
 
-            if ($envelope === null || $code === '') {
+        if ($this->oauthBridge->shouldRelayToStand($request, $stateParam, PrStandOAuthBridge::PROVIDER_METRIKA)) {
+            $envelope = $this->oauthBridge->unwrapIfBridge($stateParam);
+
+            if ($envelope === null || ($code === '' && $error === '')) {
                 return redirect()->route('login')->with('error', 'Некорректный параметр состояния.');
             }
 
-            return redirect()->away($this->oauthBridge->standCallbackUrl($envelope, $code, $stateParam));
+            return redirect()->away($this->oauthBridge->standCallbackUrl(
+                $envelope,
+                $code !== '' ? $code : null,
+                $stateParam,
+                $error !== '' ? $error : null,
+                $errorDescription !== '' ? $errorDescription : null,
+            ));
         }
 
         try {
@@ -102,8 +114,24 @@ class YandexMetrikaAuthController extends Controller
 
         $isPopup = ! empty($stateData['popup']);
 
+        if ($error !== '' || $code === '') {
+            $message = $error === 'access_denied'
+                ? 'Авторизация в Яндексе отменена.'
+                : 'Не удалось завершить авторизацию Яндекс Метрики. Попробуйте снова.';
+
+            if ($isPopup) {
+                return response()->view('oauth.yandex-metrika-oauth-unconfigured', [
+                    'message' => $message,
+                ], 400);
+            }
+
+            return redirect()
+                ->route('system-settings.clients-and-projects.projects.manage')
+                ->with('error', $message);
+        }
+
         try {
-            $tokens = $this->authService->exchangeCode($request->input('code'));
+            $tokens = $this->authService->exchangeCode($code);
         } catch (\Throwable $e) {
             $message = 'Не удалось завершить авторизацию Яндекс Метрики. Попробуйте снова.';
 
