@@ -28,10 +28,22 @@ class PrStandReleaseScriptsTest extends TestCase
             $composerPos,
             'composer install must run before npm run build in the worktree'
         );
+
+        $this->assertStringContainsString('повторная выкладка того же коммита запрещена', $script);
+        $artifactCheckPos = strpos($script, 'deploy-artifacts/${COMMIT}.tar.gz');
+        $rsyncBuildPos = strpos($script, 'rsync -az --delete "${BUILD_WT}/public/build/"');
+        $this->assertNotFalse($artifactCheckPos);
+        $this->assertNotFalse($rsyncBuildPos);
+        $this->assertLessThan(
+            $rsyncBuildPos,
+            $artifactCheckPos,
+            'same-SHA guard must run before copying public/build'
+        );
+        $this->assertStringContainsString('PUBLISH_RC', $script);
     }
 
     #[Test]
-    public function test_republish_same_sha_keeps_stored_archive_checksum(): void
+    public function test_republish_same_sha_is_rejected_and_keeps_first_archive(): void
     {
         $lib = base_path('scripts/lib/deploy-verified-artifact.sh');
         $this->assertFileExists($lib);
@@ -49,12 +61,14 @@ class PrStandReleaseScriptsTest extends TestCase
         $firstCmd = sprintf(
             'bash -c %s',
             escapeshellarg(
+                'set +e; '.
                 'source '.escapeshellarg($lib).'; '.
-                'publish_deploy_verified_artifact '.
+                'SUM="$(publish_deploy_verified_artifact '.
                 escapeshellarg($build).' '.
                 escapeshellarg($artifacts).' '.
                 escapeshellarg($commit).' '.
-                escapeshellarg($verified)
+                escapeshellarg($verified).
+                ')"; RC=$?; printf "%s\n" "$SUM"; exit $RC'
             )
         );
         $firstOut = [];
@@ -71,47 +85,63 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertIsArray($firstJson);
         $this->assertSame($commit, $firstJson['commit'] ?? null);
         $this->assertSame($firstSum, $firstJson['build_sha256'] ?? null);
-
-        // Две упаковки одних файлов дают разные суммы (время в tar).
-        $altTar = $root.'/alt.tar.gz';
-        $packCmd = sprintf(
-            'bash -c %s',
-            escapeshellarg(
-                'source '.escapeshellarg($lib).'; '.
-                'sleep 1; '.
-                'pack_build_tar '.escapeshellarg($build).' '.escapeshellarg($altTar)
-            )
-        );
-        $packOut = [];
-        $packCode = 0;
-        exec($packCmd, $packOut, $packCode);
-        $this->assertSame(0, $packCode, implode("\n", $packOut));
-        $altSum = hash_file('sha256', $altTar);
-        $this->assertIsString($altSum);
-        $this->assertNotSame($firstSum, $altSum, 'two tars of the same files should differ by metadata');
+        $keptMtime = filemtime($kept);
+        $verifiedBody = (string) file_get_contents($verified);
 
         $secondCmd = sprintf(
             'bash -c %s',
             escapeshellarg(
+                'set +e; '.
                 'source '.escapeshellarg($lib).'; '.
-                'publish_deploy_verified_artifact '.
+                'SUM="$(publish_deploy_verified_artifact '.
                 escapeshellarg($build).' '.
                 escapeshellarg($artifacts).' '.
                 escapeshellarg($commit).' '.
-                escapeshellarg($verified)
+                escapeshellarg($verified).
+                ')"; RC=$?; printf "%s\n" "$SUM"; exit $RC'
             )
         );
         $secondOut = [];
         $secondCode = 0;
-        exec($secondCmd, $secondOut, $secondCode);
-        $this->assertSame(0, $secondCode, implode("\n", $secondOut));
-        $secondSum = trim(implode("\n", $secondOut));
-        $this->assertSame($firstSum, $secondSum);
-
-        $secondJson = json_decode((string) file_get_contents($verified), true);
-        $this->assertIsArray($secondJson);
-        $this->assertSame($firstSum, $secondJson['build_sha256'] ?? null);
+        exec($secondCmd.' 2>/dev/null', $secondOut, $secondCode);
+        $this->assertNotSame(0, $secondCode);
         $this->assertSame($firstSum, hash_file('sha256', $kept));
+        $this->assertSame($keptMtime, filemtime($kept));
+        $this->assertSame($verifiedBody, (string) file_get_contents($verified));
+    }
+
+    #[Test]
+    public function test_publish_fails_without_writing_when_pack_errors(): void
+    {
+        $lib = base_path('scripts/lib/deploy-verified-artifact.sh');
+        $this->assertFileExists($lib);
+
+        $root = sys_get_temp_dir().'/casini-verified-fail-'.uniqid('', true);
+        $missingBuild = $root.'/missing-build';
+        $artifacts = $root.'/artifacts';
+        $verified = $root.'/deploy-verified.json';
+        mkdir($artifacts, 0777, true);
+        $commit = str_repeat('b', 40);
+
+        $cmd = sprintf(
+            'bash -c %s',
+            escapeshellarg(
+                'set +e; '.
+                'source '.escapeshellarg($lib).'; '.
+                'SUM="$(publish_deploy_verified_artifact '.
+                escapeshellarg($missingBuild).' '.
+                escapeshellarg($artifacts).' '.
+                escapeshellarg($commit).' '.
+                escapeshellarg($verified).
+                ')"; RC=$?; printf "%s\n" "$SUM"; exit $RC'
+            )
+        );
+        $out = [];
+        $code = 0;
+        exec($cmd.' 2>/dev/null', $out, $code);
+        $this->assertNotSame(0, $code);
+        $this->assertFileDoesNotExist($artifacts.'/'.$commit.'.tar.gz');
+        $this->assertFileDoesNotExist($verified);
     }
 
     #[Test]
@@ -127,6 +157,8 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('откат каталога релиза не возвращает схему базы', $script);
         $this->assertStringContainsString("--exclude 'public/fonts'", $script);
         $this->assertStringContainsString("--exclude '.env.bak*'", $script);
+        $this->assertStringContainsString('повторная выкладка того же коммита запрещена', $script);
+        $this->assertStringContainsString('deploy-commit.txt', $script);
     }
 
     #[Test]

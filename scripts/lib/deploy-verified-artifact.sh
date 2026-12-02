@@ -6,7 +6,23 @@
 pack_build_tar() {
   local build_dir="$1"
   local out_tar="$2"
-  tar -C "${build_dir}" -czf "${out_tar}" .
+
+  if [[ ! -d "${build_dir}" ]]; then
+    echo "ERROR: нет каталога сборки ${build_dir}" >&2
+    return 1
+  fi
+
+  if ! tar -C "${build_dir}" -czf "${out_tar}" .; then
+    rm -f "${out_tar}"
+    echo "ERROR: не удалось упаковать ${build_dir}" >&2
+    return 1
+  fi
+
+  if [[ ! -s "${out_tar}" ]] || ! tar -tzf "${out_tar}" >/dev/null; then
+    rm -f "${out_tar}"
+    echo "ERROR: архив не читается ${out_tar}" >&2
+    return 1
+  fi
 }
 
 sha256_file() {
@@ -27,9 +43,9 @@ write_deploy_verified_json() {
 JSON
 }
 
-# Паспорт описывает архив, который останется в artifacts_dir/<commit>.tar.gz.
-# Если архив уже есть - новый не затирает, сумма берётся со старого файла.
-# Печатает checksum в stdout.
+# Публикует новый архив artifacts_dir/<commit>.tar.gz и паспорт.
+# Повтор того же commit - ошибка: архив и паспорт не трогаем.
+# Печатает checksum в stdout. При ошибке - ненулевой код, без записи паспорта.
 publish_deploy_verified_artifact() {
   local build_dir="$1"
   local artifacts_dir="$2"
@@ -39,17 +55,29 @@ publish_deploy_verified_artifact() {
   mkdir -p "${artifacts_dir}" "$(dirname "${verified_json}")"
 
   local kept="${artifacts_dir}/${commit}.tar.gz"
+  if [[ -f "${kept}" ]]; then
+    echo "ERROR: архив для ${commit:0:7} уже есть, повторная публикация запрещена" >&2
+    return 1
+  fi
+
   local tmp_tar
   tmp_tar="$(mktemp "${TMPDIR:-/tmp}/casini-build-XXXXXX.tar.gz")"
-  pack_build_tar "${build_dir}" "${tmp_tar}"
+  if ! pack_build_tar "${build_dir}" "${tmp_tar}"; then
+    rm -f "${tmp_tar}"
+    return 1
+  fi
+
+  mv "${tmp_tar}" "${kept}"
 
   local checksum
-  if [[ -f "${kept}" ]]; then
-    checksum="$(sha256_file "${kept}")"
-    rm -f "${tmp_tar}"
-  else
-    mv "${tmp_tar}" "${kept}"
-    checksum="$(sha256_file "${kept}")"
+  checksum="$(sha256_file "${kept}")" || {
+    rm -f "${kept}"
+    return 1
+  }
+  if [[ ! "${checksum}" =~ ^[a-f0-9]{64}$ ]]; then
+    rm -f "${kept}"
+    echo "ERROR: не удалось посчитать контрольную сумму архива" >&2
+    return 1
   fi
 
   write_deploy_verified_json "${verified_json}" "${commit}" "${checksum}"

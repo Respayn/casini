@@ -74,6 +74,12 @@ COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-
 sudo -u www-data php artisan migrate --force
 REMOTE
 
+echo "==> Проверка: этот SHA ещё не выкладывали на test"
+if ssh "${STAGING_HOST}" "test -f ${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"; then
+  echo "ERROR: архив ${SHORT} уже есть на test, повторная выкладка того же коммита запрещена" >&2
+  exit 1
+fi
+
 echo "==> Выкладка public/build"
 rsync -az --delete "${BUILD_WT}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
 
@@ -103,23 +109,21 @@ LOCAL_ARTIFACTS="${ARTIFACT_DIR}/artifacts"
 mkdir -p "${LOCAL_ARTIFACTS}"
 ssh "${STAGING_HOST}" "mkdir -p ${APP_DIR}/storage/app/deploy-artifacts"
 
-# Паспорт должен описывать архив, который останется на диске.
-if ssh "${STAGING_HOST}" "test -f ${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"; then
-  echo "artifact for ${SHORT} already kept"
-  scp -q "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz" \
-    "${LOCAL_ARTIFACTS}/${COMMIT}.tar.gz"
-fi
-
+set +e
 CHECKSUM="$(publish_deploy_verified_artifact \
   "${BUILD_WT}/public/build" \
   "${LOCAL_ARTIFACTS}" \
   "${COMMIT}" \
   "${ARTIFACT_DIR}/deploy-verified.json")"
-
-if ! ssh "${STAGING_HOST}" "test -f ${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"; then
-  scp -q "${LOCAL_ARTIFACTS}/${COMMIT}.tar.gz" \
-    "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"
+PUBLISH_RC=$?
+set -e
+if (( PUBLISH_RC != 0 )) || [[ ! "${CHECKSUM}" =~ ^[a-f0-9]{64}$ ]]; then
+  echo "ERROR: не удалось опубликовать архив фронта для ${SHORT}" >&2
+  exit 1
 fi
+
+scp -q "${LOCAL_ARTIFACTS}/${COMMIT}.tar.gz" \
+  "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"
 scp -q "${ARTIFACT_DIR}/deploy-verified.json" "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-verified.json"
 ssh "${STAGING_HOST}" "chown -R www-data:www-data ${APP_DIR}/storage/app/deploy-verified.json ${APP_DIR}/storage/app/deploy-artifacts"
 

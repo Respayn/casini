@@ -69,6 +69,13 @@ if [[ "${ACTUAL_SUM}" != "${VERIFIED_SUM}" ]]; then
   exit 1
 fi
 
+echo "==> Проверка: этот SHA ещё не на проде"
+PROD_COMMIT="$(ssh "${PROD_HOST}" "if [[ -f ${PROD_APP_DIR}/storage/app/deploy-commit.txt ]]; then tr -d '[:space:]' < ${PROD_APP_DIR}/storage/app/deploy-commit.txt; fi" || true)"
+if [[ "${PROD_COMMIT}" == "${COMMIT}" ]]; then
+  echo "ERROR: на проде уже ${SHORT}, повторная выкладка того же коммита запрещена" >&2
+  exit 1
+fi
+
 echo "==> Проверка PHP CLI на проде (нужен 8.2+)"
 ssh "${PROD_HOST}" bash -s -- "${PROD_PHP}" "${PROD_PHP_INI}" <<'REMOTE'
 set -euo pipefail
