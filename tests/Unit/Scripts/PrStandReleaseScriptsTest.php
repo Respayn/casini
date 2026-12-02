@@ -341,9 +341,21 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('public/storage', $script);
         $this->assertStringContainsString('deploy-smoke-probe.txt', $script);
         $this->assertStringContainsString('deploy-prev-commit.txt', $script);
+        $this->assertStringContainsString('RESUME_SMOKE_ONLY', $script);
+        $this->assertStringContainsString('migrate:status', $script);
         $this->assertStringContainsString('повторная выкладка того же коммита запрещена', $script);
         $this->assertStringContainsString('deploy-commit.txt', $script);
         $this->assertStringContainsString('deploy-smoke-verified.txt', $script);
+    }
+
+    #[Test]
+    public function test_prod_migration_sql_filter_catches_mysql_modify_and_change(): void
+    {
+        $pattern = '\b(drop\s+(table|column|index|foreign|primary)|rename\s+(table|to|column))\b|\balter\s+table\b.*\b(drop|rename|change|modify)\b';
+        $this->assertSame(1, preg_match('/'.$pattern.'/i', 'alter table `users` modify `email` varchar(255) not null'));
+        $this->assertSame(1, preg_match('/'.$pattern.'/i', 'alter table `users` change `old_col` `new_col` int'));
+        $this->assertSame(1, preg_match('/'.$pattern.'/i', 'rename table `a` to `b`'));
+        $this->assertSame(0, preg_match('/'.$pattern.'/i', 'alter table `users` add `phone` varchar(32) null'));
     }
 
     #[Test]
@@ -354,14 +366,15 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('listen 443 ssl', $script);
         $this->assertStringContainsString('DB_URL must not leak', $script);
         $this->assertStringContainsString('SESSION_DOMAIN must not leak', $script);
-        $this->assertStringNotContainsString('GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON', $script);
+        $this->assertStringContainsString('legacy_shared_keys', $script);
         $this->assertStringContainsString('SESSION_DRIVER', $script);
         $this->assertStringNotContainsString('db:seed --class=UserSeeder', $script);
         $this->assertDoesNotMatchRegularExpression('/certbot[^\n]*\|\| true/', $script);
         $this->assertStringContainsString('не удалось создать admin на стенде', $script);
         $this->assertStringNotContainsString('admin1234', $script);
         $this->assertStringContainsString('STAND_USER', $script);
-        $this->assertStringContainsString('sudo -u "${STAND_USER}"', $script);
+        $this->assertStringContainsString('sudo -H -u "${STAND_USER}" /bin/bash -s --', $script);
+        $this->assertStringNotContainsString('-s /bin/bash -H bash -s --', $script);
         $this->assertStringContainsString('open_basedir', $script);
         $this->assertStringContainsString('auth_basic', $script);
         $this->assertStringContainsString('PR_STAND_ENV_TEMPLATE', $script);

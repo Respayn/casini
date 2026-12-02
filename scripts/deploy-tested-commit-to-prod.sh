@@ -77,10 +77,19 @@ if [[ "${PROD_COMMIT}" == "${COMMIT}" && "${PROD_VERIFIED}" == "${COMMIT}" ]]; t
   echo "ERROR: на проде уже ${SHORT} и smoke подтверждён, повторная выкладка того же коммита запрещена" >&2
   exit 1
 fi
+
+RESUME_SMOKE_ONLY=0
 if [[ "${PROD_COMMIT}" == "${COMMIT}" ]]; then
-  echo "WARN: на проде уже записан ${SHORT}, но smoke не подтверждён — повторяем выкладку и проверку"
+  ACTIVE_READY="$(ssh "${PROD_HOST}" "if [[ -L ${PROD_APP_DIR} && -f ${PROD_APP_DIR}/vendor/autoload.php && -f ${PROD_APP_DIR}/deploy-commit.txt ]] && [[ \"\$(tr -d '[:space:]' < ${PROD_APP_DIR}/deploy-commit.txt)\" == '${COMMIT}' ]]; then echo yes; fi" || true)"
+  if [[ "${ACTIVE_READY}" == "yes" ]]; then
+    echo "WARN: на проде уже активен релиз ${SHORT}, но smoke не подтверждён — запускаем только проверку smoke без перезаписи каталога"
+    RESUME_SMOKE_ONLY=1
+  else
+    echo "WARN: на проде уже записан ${SHORT}, но активный каталог не готов — готовим новый каталог релиза"
+  fi
 fi
 
+if [[ "${RESUME_SMOKE_ONLY}" != "1" ]]; then
 echo "==> Проверка PHP CLI на проде (нужен 8.2+)"
 ssh "${PROD_HOST}" bash -s -- "${PROD_PHP}" "${PROD_PHP_INI}" <<'REMOTE'
 set -euo pipefail
@@ -101,7 +110,7 @@ echo "==> Worktree кода ${SHORT} (без checkout рабочей копии)
 BUILD_WT="$(mktemp -d "${TMPDIR:-/tmp}/casini-prod-code.XXXXXX")"
 git -C "${ROOT_DIR}" worktree add --detach "${BUILD_WT}" "${COMMIT}"
 
-RELEASE_DIR="${PROD_RELEASES_DIR}/${COMMIT}"
+RELEASE_DIR="${PROD_RELEASES_DIR}/${COMMIT}-$(date +%Y%m%d%H%M%S)"
 echo "==> Готовим релиз на проде: ${RELEASE_DIR}"
 ssh "${PROD_HOST}" "mkdir -p ${PROD_RELEASES_DIR}"
 rsync -az --delete \
@@ -165,13 +174,13 @@ COMPOSER_ALLOW_SUPERUSER=1 "${PHP[@]}" "$(command -v composer)" install \
   --optimize-autoloader \
   --no-interaction
 
-# Проверка совместимости миграций до их применения
+# Проверка совместимости миграций до их применения (включая синтаксис MySQL MODIFY/CHANGE без слова COLUMN)
 if ! PRETEND_OUT="$(sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --pretend --force 2>&1)"; then
   echo "ERROR: ошибка предварительной проверки миграций (migrate --pretend)" >&2
   printf '%s\n' "${PRETEND_OUT}" >&2
   exit 1
 fi
-if [[ "${ALLOW_DESTRUCTIVE}" != "1" ]] && printf '%s' "${PRETEND_OUT}" | grep -qiE '\b(drop\s+(table|column|index|foreign)|rename\s+(table|to|column)|change\s+column|modify\s+column|alter\s+column)\b'; then
+if [[ "${ALLOW_DESTRUCTIVE}" != "1" ]] && printf '%s' "${PRETEND_OUT}" | grep -qiE '\b(drop\s+(table|column|index|foreign|primary)|rename\s+(table|to|column))\b|\balter\s+table\b.*\b(drop|rename|change|modify)\b'; then
   echo "ERROR: обнаружены потенциально несовместимые для отката миграции (задайте ALLOW_DESTRUCTIVE_MIGRATIONS=1 после проверки)" >&2
   printf '%s\n' "${PRETEND_OUT}" >&2
   exit 1
@@ -179,13 +188,27 @@ fi
 
 sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force
 
+PREV_RELEASE=""
+if [[ -L "${WWW_DIR}" ]]; then
+  PREV_RELEASE="$(readlink -f "${WWW_DIR}")"
+fi
+if [[ -n "${PREV_RELEASE}" && -f "${PREV_RELEASE}/artisan" ]]; then
+  if ! sudo -u "${WEB_USER}" "${PHP[@]}" "${PREV_RELEASE}/artisan" migrate:status >/dev/null 2>&1; then
+    echo "ERROR: предыдущий релиз ${PREV_RELEASE} несовместим с мигрированной схемой БД" >&2
+    exit 1
+  fi
+fi
+
 mkdir -p "${SHARED_DIR}/storage/app/public"
 printf 'ok\n' > "${SHARED_DIR}/storage/app/public/deploy-smoke-probe.txt"
 PREV_COMMIT=""
 if [[ -f "${SHARED_DIR}/storage/app/deploy-commit.txt" ]]; then
   PREV_COMMIT="$(tr -d '[:space:]' < "${SHARED_DIR}/storage/app/deploy-commit.txt")"
 fi
-printf '%s\n' "${PREV_COMMIT}" > "${SHARED_DIR}/storage/app/deploy-prev-commit.txt"
+if [[ "${PREV_COMMIT}" != "${COMMIT}" ]]; then
+  printf '%s\n' "${PREV_COMMIT}" > "${SHARED_DIR}/storage/app/deploy-prev-commit.txt"
+  printf '%s\n' "${PREV_RELEASE}" > "${SHARED_DIR}/storage/app/deploy-prev-release.txt"
+fi
 printf '%s\n' "${COMMIT}" > "${RELEASE_DIR}/deploy-commit.txt"
 printf '%s\n' "${COMMIT}" > "${SHARED_DIR}/storage/app/deploy-commit.txt"
 
@@ -193,18 +216,13 @@ chown -R "${WEB_USER}:${WEB_USER}" "${RELEASE_DIR}/bootstrap/cache" "${RELEASE_D
 find "${SHARED_DIR}/storage" "${RELEASE_DIR}/bootstrap/cache" -type d -exec chmod 775 {} \;
 find "${SHARED_DIR}/storage" "${RELEASE_DIR}/bootstrap/cache" -type f -exec chmod 664 {} \;
 
-PREV_RELEASE=""
-if [[ -L "${WWW_DIR}" ]]; then
-  PREV_RELEASE="$(readlink -f "${WWW_DIR}")"
-fi
-printf '%s\n' "${PREV_RELEASE}" > "${SHARED_DIR}/storage/app/deploy-prev-release.txt"
-
 # Атомарное переключение активного релиза
 ln -sfn "${RELEASE_DIR}" "${WWW_DIR}.next"
 mv -Tf "${WWW_DIR}.next" "${WWW_DIR}"
 
 sudo -u "${WEB_USER}" "${PHP[@]}" artisan optimize:clear || true
 REMOTE
+fi
 
 rollback_prod_release() {
   echo "WARN: smoke провален — возвращаем предыдущий релиз на проде" >&2

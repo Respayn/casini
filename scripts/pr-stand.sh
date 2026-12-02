@@ -145,7 +145,7 @@ mkdir -p "${APP_DIR}"
 chown "${STAND_USER}:www-data" "${APP_DIR}"
 chmod 750 "${APP_DIR}"
 
-sudo -u "${STAND_USER}" -s /bin/bash -H bash -s -- "${APP_DIR}" "${REPO_URL}" "${BRANCH}" "${COMMIT}" <<'USER_GIT'
+sudo -H -u "${STAND_USER}" /bin/bash -s -- "${APP_DIR}" "${REPO_URL}" "${BRANCH}" "${COMMIT}" <<'USER_GIT'
 set -euo pipefail
 APP_DIR="$1"
 REPO_URL="$2"
@@ -231,6 +231,46 @@ PY
   fi
   chown "${STAND_USER}:${STAND_USER}" .env
   chmod 600 .env
+elif [[ -f "${PR_STAND_ENV_TEMPLATE}" ]]; then
+  python3 - <<PY
+from pathlib import Path
+
+env_path = Path(".env")
+cur_map = {}
+for line in env_path.read_text().splitlines():
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    k, _, v = line.partition("=")
+    cur_map[k] = v
+
+legacy_shared_keys = {
+    "YANDEX_DIRECT_CLIENT_ID", "YANDEX_DIRECT_CLIENT_SECRET", "YANDEX_DIRECT_REDIRECT_URI",
+    "YANDEX_METRIKA_CLIENT_ID", "YANDEX_METRIKA_CLIENT_SECRET", "YANDEX_METRIKA_REDIRECT_URI",
+    "OAUTH_BRIDGE_SECRET",
+    "YANDEX_SMARTCAPTCHA_ENABLED", "YANDEX_SMARTCAPTCHA_CLIENT_KEY", "YANDEX_SMARTCAPTCHA_SERVER_KEY",
+    "GOOGLE_SHEETS_CLIENT_ID", "GOOGLE_SHEETS_CLIENT_SECRET", "GOOGLE_SHEETS_REDIRECT_URI",
+    "GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON",
+    "CALLIBRI_API_URL",
+}
+forbidden = {"DB_URL", "SESSION_DOMAIN", "MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME", "MAIL_SCHEME"}
+for k in list(cur_map.keys()):
+    if k in legacy_shared_keys or k in forbidden:
+        cur_map.pop(k, None)
+
+for line in Path("${PR_STAND_ENV_TEMPLATE}").read_text().splitlines():
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    k, _, v = line.partition("=")
+    if k not in forbidden:
+        cur_map[k] = v
+
+cur_map["APP_URL"] = "https://${HOST}"
+cur_map["DB_DATABASE"] = "${DB_NAME}"
+cur_map["QUEUE_CONNECTION"] = "sync"
+env_path.write_text("\n".join(f"{k}={v}" for k, v in cur_map.items()) + "\n")
+PY
+  chown "${STAND_USER}:${STAND_USER}" .env
+  chmod 600 .env
 fi
 
 STAND_ADMIN_PASS=""
@@ -238,7 +278,7 @@ if [[ "${ACTION}" == "up" ]]; then
   STAND_ADMIN_PASS="$(openssl rand -base64 15 | tr -d '/+=' | head -c 16)"
 fi
 
-sudo -u "${STAND_USER}" -s /bin/bash -H bash -s -- "${APP_DIR}" "${ACTION}" "${COMMIT}" "${STAND_ADMIN_PASS}" <<'USER_APP'
+sudo -H -u "${STAND_USER}" /bin/bash -s -- "${APP_DIR}" "${ACTION}" "${COMMIT}" "${STAND_ADMIN_PASS}" <<'USER_APP'
 set -euo pipefail
 APP_DIR="$1"
 ACTION="$2"
