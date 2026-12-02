@@ -203,7 +203,7 @@ class UserForm extends Form
         $this->bitrix24_id = $user->bitrix24_id !== null ? (string) $user->bitrix24_id : null;
         $this->account_status = $user->accountStatus()->value;
         $this->rate_id = $user->latestRate?->rateValue->rate_id ?? null;
-        $this->role_id = isset($user->roles) && count($user->roles) ? ($user->roles[0]['id'] ?? null) : null;
+        $this->role_id = $user->roles->first()?->id;
         $this->enable_notifications = ($user->enable_notifications ?? true)
             && ($user->enable_important_notifications ?? true);
         $this->mirrorNotificationFlag();

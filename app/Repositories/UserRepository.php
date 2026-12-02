@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Spatie\Permission\Models\Role;
 
 class UserRepository extends EloquentRepository
@@ -158,7 +159,21 @@ class UserRepository extends EloquentRepository
     {
         return DB::transaction(function () use ($userId, $data) {
             /** @var User|null $user */
-            $user = User::findOrFail($userId);
+            $user = User::query()->lockForUpdate()->findOrFail($userId);
+
+            if (array_key_exists('role_id', $data)
+                && ! empty($data['role_id'])
+                && array_key_exists('expected_role_id', $data)
+            ) {
+                $currentPrimaryRoleId = $user->roles()->first()?->id;
+                $expectedRoleId = $data['expected_role_id'] !== null ? (int) $data['expected_role_id'] : null;
+
+                if ((int) $currentPrimaryRoleId !== (int) $expectedRoleId) {
+                    throw ValidationException::withMessages([
+                        'form.role_id' => 'Роль пользователя уже изменилась. Обновите страницу и повторите попытку.',
+                    ]);
+                }
+            }
 
             // 1. Обновляем только переданные поля пользователя
             $updateData = [];
@@ -205,7 +220,34 @@ class UserRepository extends EloquentRepository
                 }
             }
 
-            return $user;
+            // 4. Роль: меняем только если выбранная (первая) роль реально другая.
+            // Остальные назначения оставляем.
+            if (array_key_exists('role_id', $data) && ! empty($data['role_id'])) {
+                $newRoleId = (int) $data['role_id'];
+                $currentRoles = $user->roles()->get();
+                $primaryRole = $currentRoles->first();
+
+                if ($primaryRole === null || (int) $primaryRole->id !== $newRoleId) {
+                    $roleName = Role::query()->find($newRoleId)?->name;
+
+                    if ($roleName !== null) {
+                        $remainingRoleNames = $currentRoles
+                            ->when(
+                                $primaryRole !== null,
+                                fn ($roles) => $roles->where('id', '!=', $primaryRole->id)
+                            )
+                            ->pluck('name')
+                            ->all();
+
+                        $user->syncRoles(array_values(array_unique([
+                            $roleName,
+                            ...$remainingRoleNames,
+                        ])));
+                    }
+                }
+            }
+
+            return $user->fresh(['roles']);
         });
     }
 

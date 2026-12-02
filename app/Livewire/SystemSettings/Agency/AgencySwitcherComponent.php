@@ -3,14 +3,20 @@
 namespace App\Livewire\SystemSettings\Agency;
 
 use App\Services\AgencySettingsService;
+use App\Support\SystemSettingsSectionPermissions;
+use App\Support\UserProfileAccess;
 use Closure;
 use Illuminate\Contracts\View\View;
+use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
+use Spatie\Permission\Exceptions\UnauthorizedException;
 
 class AgencySwitcherComponent extends Component
 {
     public array $agencies = [];
+
     public $selectedAgencyId = null;
+
     public $isSuperAdmin = false;
 
     protected $listeners = ['agenciesUpdated' => 'refreshAgencies', 'agencyCreated' => 'refreshAgencies', 'createIfNotSelected' => 'createIfNotSelected'];
@@ -31,11 +37,11 @@ class AgencySwitcherComponent extends Component
                 'name' => $agency->name,
             ];
         })->toArray();
-        $this->isSuperAdmin = $user->hasRole('super-admin');
+        $this->isSuperAdmin = UserProfileAccess::actorHasAdminRole($user);
 
         if ($newAgencyId) {
             $this->changeAgency($newAgencyId);
-        } elseif (!$this->selectedAgencyId && isset($this->agencies[0]['id'])) {
+        } elseif (! $this->selectedAgencyId && isset($this->agencies[0]['id'])) {
             $this->selectedAgencyId = $this->agencies[0]['id'];
         }
     }
@@ -51,8 +57,19 @@ class AgencySwitcherComponent extends Component
 
     public function updatedSelectedAgencyId($value)
     {
-        session(['current_agency_id' => $value]);
+        $agencyId = is_numeric($value) ? (int) $value : null;
+
+        if (! UserProfileAccess::actorCanManageAgency($agencyId, Auth::user())) {
+            throw UnauthorizedException::forPermissions(
+                SystemSettingsSectionPermissions::editPermissionNames(
+                    SystemSettingsSectionPermissions::agency()
+                )
+            );
+        }
+
+        session(['current_agency_id' => $agencyId]);
         $this->dispatch('agenciesUpdated');
+
         return redirect(request()->header('referer'));
     }
 
