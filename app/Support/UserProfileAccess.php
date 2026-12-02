@@ -3,9 +3,11 @@
 namespace App\Support;
 
 use App\Enums\Role as RoleEnum;
+use App\Models\Role;
 use App\Models\User;
+use App\Services\RoleHierarchyService;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
-use Spatie\Permission\Models\Role;
 
 class UserProfileAccess
 {
@@ -68,8 +70,25 @@ class UserProfileAccess
         return $actor !== null && $actor->hasRole(RoleEnum::ADMIN->value);
     }
 
+    public static function actorCanManageAgency(?int $agencyId, ?User $actor = null): bool
+    {
+        $actor ??= Auth::user();
+
+        if ($actor === null || $agencyId === null || $agencyId <= 0) {
+            return false;
+        }
+
+        if (self::actorHasAdminRole($actor)) {
+            return true;
+        }
+
+        return $actor->agencies()
+            ->where('agencies.id', $agencyId)
+            ->exists();
+    }
+
     /**
-     * Сменить роль можно у человека из агентства в шапке.
+     * Сменить роль можно у человека из агентства в шапке, которым редактор вправе управлять.
      * Свою роль менять нельзя. Администратор может менять роль и в другом агентстве.
      */
     public static function canChangeTargetRole(User $target, ?User $actor = null): bool
@@ -88,15 +107,38 @@ class UserProfileAccess
             return true;
         }
 
-        $agencyId = session('current_agency_id');
+        $sessionAgencyId = session('current_agency_id');
+        $agencyId = is_numeric($sessionAgencyId) ? (int) $sessionAgencyId : null;
 
-        if ($agencyId === null) {
+        if (! self::actorCanManageAgency($agencyId, $actor)) {
             return false;
         }
 
         return $target->agencies()
-            ->where('agencies.id', (int) $agencyId)
+            ->where('agencies.id', $agencyId)
             ->exists();
+    }
+
+    public static function canAssignRole(Role $role, ?User $actor = null, ?Collection $actorPermissionNames = null): bool
+    {
+        $actor ??= Auth::user();
+
+        if ($actor === null || ! self::canEditAdminFields($actor)) {
+            return false;
+        }
+
+        if (self::actorHasAdminRole($actor)) {
+            return true;
+        }
+
+        if ($role->name === RoleEnum::ADMIN->value) {
+            return false;
+        }
+
+        $actorPermissionNames ??= self::collectUserPermissionNames($actor);
+        $rolePermissionNames = self::collectRolePermissionNames($role);
+
+        return $rolePermissionNames->diff($actorPermissionNames)->isEmpty();
     }
 
     public static function canAssignRoleId(?int $roleId, ?User $actor = null): bool
@@ -105,23 +147,13 @@ class UserProfileAccess
             return false;
         }
 
-        $actor ??= Auth::user();
-
-        if ($actor === null || ! self::canEditAdminFields($actor)) {
-            return false;
-        }
-
-        $role = Role::query()->find($roleId);
+        $role = Role::query()->with('permissions')->find($roleId);
 
         if ($role === null) {
             return false;
         }
 
-        if ($role->name === RoleEnum::ADMIN->value) {
-            return self::actorHasAdminRole($actor);
-        }
-
-        return true;
+        return self::canAssignRole($role, $actor);
     }
 
     /**
@@ -131,24 +163,73 @@ class UserProfileAccess
     public static function filterAssignableRoleOptions(array $options, ?User $actor = null): array
     {
         $actor ??= Auth::user();
-        $canAssignAdmin = self::actorHasAdminRole($actor);
 
-        if ($canAssignAdmin) {
+        if ($actor === null || ! self::canEditAdminFields($actor)) {
+            return [];
+        }
+
+        if (self::actorHasAdminRole($actor)) {
             return $options;
         }
 
-        $adminRoleId = Role::query()
-            ->where('name', RoleEnum::ADMIN->value)
-            ->value('id');
+        $roleIds = array_values(array_unique(array_filter(array_map(
+            static fn (array $option): int => (int) ($option['value'] ?? 0),
+            $options
+        ))));
 
-        if ($adminRoleId === null) {
-            return $options;
+        if ($roleIds === []) {
+            return [];
         }
+
+        $rolesById = Role::query()
+            ->with('permissions')
+            ->whereIn('id', $roleIds)
+            ->get()
+            ->keyBy('id');
+
+        $actorPermissionNames = self::collectUserPermissionNames($actor);
 
         return array_values(array_filter(
             $options,
-            static fn (array $option): bool => (int) ($option['value'] ?? 0) !== (int) $adminRoleId
+            static function (array $option) use ($rolesById, $actor, $actorPermissionNames): bool {
+                $role = $rolesById->get((int) ($option['value'] ?? 0));
+
+                return $role !== null && self::canAssignRole($role, $actor, $actorPermissionNames);
+            }
         ));
+    }
+
+    /**
+     * @return Collection<int, string>
+     */
+    private static function collectUserPermissionNames(User $user): Collection
+    {
+        $user->loadMissing(['permissions', 'roles.permissions']);
+        $roleHierarchy = app(RoleHierarchyService::class);
+        $names = $user->permissions->pluck('name');
+
+        foreach ($user->roles as $role) {
+            $names = $names->merge(self::collectRolePermissionNames($role, $roleHierarchy));
+        }
+
+        return $names->unique()->values();
+    }
+
+    /**
+     * @return Collection<int, string>
+     */
+    private static function collectRolePermissionNames(Role $role, ?RoleHierarchyService $roleHierarchy = null): Collection
+    {
+        $roleHierarchy ??= app(RoleHierarchyService::class);
+        $role->loadMissing('permissions');
+        $names = $role->permissions->pluck('name');
+
+        foreach ($roleHierarchy->getAllChildren($role) as $child) {
+            $child->loadMissing('permissions');
+            $names = $names->merge($child->permissions->pluck('name'));
+        }
+
+        return $names->unique()->values();
     }
 
     /**

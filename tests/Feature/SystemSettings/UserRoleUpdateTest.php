@@ -3,13 +3,14 @@
 namespace Tests\Feature\SystemSettings;
 
 use App\Enums\Role as RoleEnum;
+use App\Livewire\SystemSettings\Agency\AgencySwitcherComponent;
 use App\Models\Agency;
+use App\Models\Role;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RolesTableSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Livewire\Livewire;
-use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
 class UserRoleUpdateTest extends TestCase
@@ -173,5 +174,84 @@ class UserRoleUpdateTest extends TestCase
 
         $this->assertTrue($foreign->hasRole(RoleEnum::SEO_SPECIALIST->value));
         $this->assertFalse($foreign->hasRole(RoleEnum::MANAGER->value));
+    }
+
+    public function test_editor_cannot_change_role_when_session_agency_is_not_managed_by_editor(): void
+    {
+        $otherAgency = Agency::factory()->create();
+        $foreign = User::factory()->create([
+            'is_active' => true,
+            'login' => 'role_foreign_session_'.uniqid(),
+        ]);
+        $foreign->assignRole(RoleEnum::MANAGER->value);
+        $foreign->agencies()->attach($otherAgency->id);
+
+        session(['current_agency_id' => $otherAgency->id]);
+        $seoRole = Role::findByName(RoleEnum::SEO_SPECIALIST->value);
+
+        Livewire::test('pages::system-settings.users-edit', ['user' => $foreign])
+            ->set('form.role_id', $seoRole->id)
+            ->call('save')
+            ->assertForbidden();
+
+        $foreign->refresh();
+
+        $this->assertTrue($foreign->hasRole(RoleEnum::MANAGER->value));
+        $this->assertFalse($foreign->hasRole(RoleEnum::SEO_SPECIALIST->value));
+    }
+
+    public function test_editor_cannot_switch_to_unmanaged_agency_in_switcher(): void
+    {
+        $otherAgency = Agency::factory()->create();
+
+        Livewire::test(AgencySwitcherComponent::class)
+            ->set('selectedAgencyId', $otherAgency->id)
+            ->assertForbidden();
+
+        $this->assertSame($this->agency->id, session('current_agency_id'));
+    }
+
+    public function test_editor_cannot_assign_custom_role_with_permissions_editor_lacks(): void
+    {
+        $customRole = Role::create([
+            'name' => 'custom_roles_admin_'.uniqid(),
+            'display_name' => 'Админ прав',
+            'guard_name' => 'web',
+        ]);
+        $customRole->syncPermissions(['edit system settings roles and permissions']);
+
+        $allowedCustomRole = Role::create([
+            'name' => 'custom_users_reader_'.uniqid(),
+            'display_name' => 'Читатель пользователей',
+            'guard_name' => 'web',
+        ]);
+        $allowedCustomRole->syncPermissions(['read system settings users']);
+
+        $editComponent = Livewire::test('pages::system-settings.users-edit', ['user' => $this->target]);
+        $editRoleIds = array_map('intval', array_column($editComponent->get('roles'), 'value'));
+        $this->assertNotContains($customRole->id, $editRoleIds);
+        $this->assertContains($allowedCustomRole->id, $editRoleIds);
+
+        $editComponent
+            ->set('form.role_id', $customRole->id)
+            ->call('save')
+            ->assertForbidden();
+
+        $this->target->refresh();
+        $this->assertTrue($this->target->hasRole(RoleEnum::MANAGER->value));
+        $this->assertFalse($this->target->hasRole($customRole->name));
+
+        $createComponent = Livewire::test('pages::system-settings.users-create');
+        $createRoleIds = array_map('intval', array_column($createComponent->get('roles'), 'value'));
+        $this->assertNotContains($customRole->id, $createRoleIds);
+        $this->assertContains($allowedCustomRole->id, $createRoleIds);
+
+        $createComponent
+            ->set('form.login', 'new_user_'.uniqid())
+            ->set('form.first_name', 'Новый')
+            ->set('form.email', 'new_'.uniqid().'@example.com')
+            ->set('form.role_id', $customRole->id)
+            ->call('save')
+            ->assertForbidden();
     }
 }

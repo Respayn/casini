@@ -113,7 +113,18 @@ class extends Component
             $this->form->image_path = $this->form->photo->store('user_photos', 'public');
         }
 
-        $currentAgencyId = session('current_agency_id') ?? (Auth::user()->agency_id ?? null);
+        $sessionAgencyId = session('current_agency_id');
+        if ($sessionAgencyId !== null && ! UserProfileAccess::actorCanManageAgency((int) $sessionAgencyId)) {
+            throw UnauthorizedException::forPermissions(
+                SystemSettingsSectionPermissions::editPermissionNames(
+                    SystemSettingsSectionPermissions::users()
+                )
+            );
+        }
+
+        $currentAgencyId = $sessionAgencyId !== null
+            ? (int) $sessionAgencyId
+            : (Auth::user()->agencies()->value('agencies.id') ?? Auth::user()->agency_id ?? null);
 
         $userData = [
             'login' => $this->form->login,

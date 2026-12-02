@@ -48,9 +48,25 @@ class extends Component
         $this->user = $user;
         $this->form->from($user);
         $this->rates = $ratesService->getRates();
-        $this->roles = UserProfileAccess::filterAssignableRoleOptions(
-            $roleService->getRoleOptions()
-        );
+        $roleOptions = $roleService->getRoleOptions();
+        $this->roles = UserProfileAccess::filterAssignableRoleOptions($roleOptions);
+
+        if (! UserProfileAccess::canChangeTargetRole($user)) {
+            $currentRoleId = $user->roles->first()?->id;
+            $hasCurrent = $currentRoleId !== null && collect($this->roles)->contains(
+                static fn (array $option): bool => (int) ($option['value'] ?? 0) === (int) $currentRoleId
+            );
+
+            if (! $hasCurrent && $currentRoleId !== null) {
+                $currentOption = collect($roleOptions)->first(
+                    static fn (array $option): bool => (int) ($option['value'] ?? 0) === (int) $currentRoleId
+                );
+
+                if ($currentOption !== null) {
+                    $this->roles[] = $currentOption;
+                }
+            }
+        }
     }
 
     public function rendering($view): void
@@ -188,22 +204,28 @@ class extends Component
             unset($data['password']);
         }
 
-        $requestedRoleId = $this->form->role_id !== null ? (int) $this->form->role_id : null;
-        $currentPrimaryRoleId = $this->user->roles->first()?->id;
-        $roleIsChanging = $requestedRoleId !== null
-            && (int) $currentPrimaryRoleId !== $requestedRoleId;
+        if (! UserProfileAccess::canEditAdminFields()) {
+            $data = UserProfileAccess::mergeSavePayload($this->user, $data);
+        }
 
-        if ($roleIsChanging
-            && (
-                ! UserProfileAccess::canChangeTargetRole($this->user)
-                || ! UserProfileAccess::canAssignRoleId($requestedRoleId)
-            )
-        ) {
-            throw UnauthorizedException::forPermissions(
-                SystemSettingsSectionPermissions::editPermissionNames(
-                    SystemSettingsSectionPermissions::users()
+        if (array_key_exists('role_id', $data)) {
+            $requestedRoleId = $data['role_id'] !== null ? (int) $data['role_id'] : null;
+            $currentPrimaryRoleId = $this->user->roles->first()?->id;
+            $roleIsChanging = $requestedRoleId !== null
+                && (int) $currentPrimaryRoleId !== $requestedRoleId;
+
+            if ($roleIsChanging
+                && (
+                    ! UserProfileAccess::canChangeTargetRole($this->user)
+                    || ! UserProfileAccess::canAssignRoleId($requestedRoleId)
                 )
-            );
+            ) {
+                throw UnauthorizedException::forPermissions(
+                    SystemSettingsSectionPermissions::editPermissionNames(
+                        SystemSettingsSectionPermissions::users()
+                    )
+                );
+            }
         }
 
         $data = UserProfileAccess::mergeSavePayload($this->user, $data);
