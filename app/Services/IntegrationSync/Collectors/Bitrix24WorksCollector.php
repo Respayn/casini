@@ -60,8 +60,12 @@ class Bitrix24WorksCollector implements IntegrationSyncCollector
         );
     }
 
-    public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-    {
+    public function collectRange(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        ?Carbon $jobDeadline = null,
+    ): IntegrationSyncResult {
         $settings = $this->credentials->bitrix24($projectId);
 
         if ($settings === null) {

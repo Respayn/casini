@@ -10,6 +10,7 @@ use App\Services\RateService;
 use App\Services\RoleService;
 use App\Services\UserService;
 use App\Support\SystemSettingsSectionPermissions;
+use App\Support\UserProfileAccess;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
@@ -42,8 +43,9 @@ class extends Component
         RoleService $roleService
     ) {
         $this->rates = $ratesService->getRates(); // Получить список ставок для селекта
-        // Получение ролей для выпадающего списка, если нужно
-        $this->roles = $roleService->getRoleOptions();
+        $this->roles = UserProfileAccess::filterAssignableRoleOptions(
+            $roleService->getRoleOptions()
+        );
     }
 
     #[Computed]
@@ -97,12 +99,32 @@ class extends Component
         $this->form->account_status = UserAccountStatus::PendingEmail->value;
         $this->validate();
 
+        $requestedRoleId = $this->form->role_id !== null ? (int) $this->form->role_id : null;
+        if (! UserProfileAccess::canAssignRoleId($requestedRoleId)) {
+            throw UnauthorizedException::forPermissions(
+                SystemSettingsSectionPermissions::editPermissionNames(
+                    SystemSettingsSectionPermissions::users()
+                )
+            );
+        }
+
         // TODO: Вынести в репозиторий
         if ($this->form->photo) {
             $this->form->image_path = $this->form->photo->store('user_photos', 'public');
         }
 
-        $currentAgencyId = session('current_agency_id') ?? (Auth::user()->agency_id ?? null);
+        $sessionAgencyId = session('current_agency_id');
+        if ($sessionAgencyId !== null && ! UserProfileAccess::actorCanManageAgency((int) $sessionAgencyId)) {
+            throw UnauthorizedException::forPermissions(
+                SystemSettingsSectionPermissions::editPermissionNames(
+                    SystemSettingsSectionPermissions::users()
+                )
+            );
+        }
+
+        $currentAgencyId = $sessionAgencyId !== null
+            ? (int) $sessionAgencyId
+            : (Auth::user()->agencies()->value('agencies.id') ?? Auth::user()->agency_id ?? null);
 
         $userData = [
             'login' => $this->form->login,

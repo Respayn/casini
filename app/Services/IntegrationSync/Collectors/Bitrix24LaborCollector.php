@@ -63,8 +63,12 @@ class Bitrix24LaborCollector implements IntegrationSyncCollector
     /**
      * Часы за период: строки проекта за эти дни перезаписываются целиком.
      */
-    public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-    {
+    public function collectRange(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        ?Carbon $jobDeadline = null,
+    ): IntegrationSyncResult {
         $settings = $this->credentials->bitrix24($projectId);
 
         if ($settings === null) {

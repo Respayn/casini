@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Data\AgencyData;
 use App\Livewire\Forms\SystemSettings\Agency\AgencySettingsForm;
 use App\Repositories\Interfaces\AgencyRepositoryInterface;
+use App\Support\UserProfileAccess;
 use Illuminate\Support\Facades\Auth;
 
 class AgencySettingsService
@@ -30,19 +31,7 @@ class AgencySettingsService
 
     public function getActualAgencyId()
     {
-        $user = Auth::user();
-
-        $agencies = $user->agencies()->get()->map(function ($agency) {
-            return [
-                'id' => $agency->id,
-                'name' => $agency->name,
-            ];
-        })->toArray();
-
-        $selectedAgencyId = session('current_agency_id')
-            ?? ($agencies[0]['id'] ?? null);
-
-        session(['current_agency_id' => (int)$selectedAgencyId ?? null]);
+        [$selectedAgencyId] = $this->getActualAgencyIdWithList();
 
         return $selectedAgencyId;
     }
@@ -58,10 +47,16 @@ class AgencySettingsService
             ];
         })->toArray();
 
-        $selectedAgencyId = session('current_agency_id')
-            ?? ($agencies[0]['id'] ?? null);
+        $sessionAgencyId = session('current_agency_id');
+        $candidateAgencyId = is_numeric($sessionAgencyId) ? (int) $sessionAgencyId : null;
 
-        session(['current_agency_id' => (int)$selectedAgencyId ?? null]);
+        if ($candidateAgencyId !== null && UserProfileAccess::actorCanManageAgency($candidateAgencyId, $user)) {
+            $selectedAgencyId = $candidateAgencyId;
+        } else {
+            $selectedAgencyId = isset($agencies[0]['id']) ? (int) $agencies[0]['id'] : null;
+        }
+
+        session(['current_agency_id' => $selectedAgencyId]);
 
         return [$selectedAgencyId, array_slice($agencies, 0, 1)];
     }

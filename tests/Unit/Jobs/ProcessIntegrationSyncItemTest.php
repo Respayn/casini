@@ -202,8 +202,12 @@ class ProcessIntegrationSyncItemTest extends TestCase
                 );
             }
 
-            public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-            {
+            public function collectRange(
+                int $projectId,
+                Carbon $from,
+                Carbon $to,
+                ?Carbon $jobDeadline = null,
+            ): IntegrationSyncResult {
                 return IntegrationSyncResult::failure('unused', requeue: false);
             }
         };
@@ -329,8 +333,12 @@ class ProcessIntegrationSyncItemTest extends TestCase
                 return IntegrationSyncResult::failure('API down', requeue: true);
             }
 
-            public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-            {
+            public function collectRange(
+                int $projectId,
+                Carbon $from,
+                Carbon $to,
+                ?Carbon $jobDeadline = null,
+            ): IntegrationSyncResult {
                 return IntegrationSyncResult::failure('API down', requeue: true);
             }
         };
@@ -360,8 +368,12 @@ class ProcessIntegrationSyncItemTest extends TestCase
                 throw new RuntimeException('boom');
             }
 
-            public function collectRange(int $projectId, Carbon $from, Carbon $to): IntegrationSyncResult
-            {
+            public function collectRange(
+                int $projectId,
+                Carbon $from,
+                Carbon $to,
+                ?Carbon $jobDeadline = null,
+            ): IntegrationSyncResult {
                 throw new RuntimeException('boom');
             }
         };

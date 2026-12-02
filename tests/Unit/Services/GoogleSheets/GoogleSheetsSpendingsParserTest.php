@@ -59,6 +59,72 @@ class GoogleSheetsSpendingsParserTest extends TestCase
     }
 
     #[Test]
+    public function it_does_not_treat_old_two_digit_year_dates_as_current_month(): void
+    {
+        // Регрессия: Carbon::parse('06.07.23') давал «сегодня», и в ноябре
+        // в сумму попадали все старые строки с датой вида дд.мм.гг.
+        $rows = [
+            ['Проект', 'Статус оплаты', 'Объём ИТОГО', 'Итоговый ценник'],
+            ['example.com', '06.07.23', '6', '6000'],
+            ['example.com', '09.11.23', '6', '6000'],
+            ['example.com', '10.09.26', '0', '18000'],
+            ['example.com', '06.11.26', '0', '9000'],
+            ['example.com', '15.11.2026', '2', '3000'],
+        ];
+
+        $result = $this->parser->parseProgrammingSheet(
+            $rows,
+            Carbon::parse('2026-11-01'),
+            self::PROJECT_URL,
+        );
+
+        $this->assertSame(2.0, $result['hours']);
+        $this->assertSame(12000.0, $result['sum']);
+    }
+
+    #[Test]
+    public function it_includes_dates_with_time_on_both_sheets_and_rejects_invalid(): void
+    {
+        $programmingRows = [
+            ['Проект', 'Статус оплаты', 'Объём ИТОГО', 'Итоговый ценник'],
+            ['example.com', '06.11.2026 12:30', '1', '1200'],
+            ['example.com', '6.11.2026 12:30', '1', '400'],
+            ['example.com', '2026-11-06 12:30:00', '2', '800'],
+            ['example.com', '2026-11-06T12:30:00Z', '1', '300'],
+            ['example.com', '06.11.23', '9', '9000'],
+            ['example.com', '31.11.2026', '5', '5000'],
+        ];
+
+        $programming = $this->parser->parseProgrammingSheet(
+            $programmingRows,
+            Carbon::parse('2026-11-01'),
+            self::PROJECT_URL,
+        );
+
+        $this->assertSame(5.0, $programming['hours']);
+        $this->assertSame(2700.0, $programming['sum']);
+
+        $copyrightingRows = [
+            ['Проект', 'Статус оплаты', 'Объем ИТОГО, знак', 'Итоговый ценник'],
+            ['example.com', '06.11.2026 12:30', '10', '100'],
+            ['example.com', '6.11.2026 12:30', '5', '50'],
+            ['example.com', '2026-11-06 12:30:00', '20', '200'],
+            ['example.com', '2026-11-06T12:30:00Z', '15', '150'],
+            ['example.com', '06.11.23', '90', '900'],
+            ['example.com', '31.11.2026', '50', '500'],
+        ];
+
+        $copyrighting = $this->parser->parseCopyrightingSheet(
+            $copyrightingRows,
+            Carbon::parse('2026-11-01'),
+            self::PROJECT_URL,
+        );
+
+        $this->assertSame(50.0, $copyrighting['hours']);
+        $this->assertSame(500.0, $copyrighting['sum']);
+    }
+
+    #[Test]
     public function it_returns_zero_when_no_rows_match_month(): void
     {
         $rows = [

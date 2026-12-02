@@ -152,6 +152,7 @@ class IntegrationMetricsRefreshService
         Carbon $periodFrom,
         Carbon $periodTo,
         bool $withDirectBudget,
+        ?Carbon $jobDeadline = null,
     ): string {
         [$from, $to] = $this->resolvePeriod($periodFrom, $periodTo);
         $collectors = $this->dispatcher->collectors();
@@ -175,7 +176,7 @@ class IntegrationMetricsRefreshService
             );
 
             try {
-                $result = $collector->collectRange($projectId, $from, $to);
+                $result = $collector->collectRange($projectId, $from, $to, $jobDeadline);
             } catch (Throwable $e) {
                 Log::warning('Integration refresh: collectRange threw', [
                     'project_id' => $projectId,

@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Livewire\WithFileUploads;
@@ -40,6 +41,9 @@ class extends Component
 
     public ?string $deleteError = null;
 
+    #[Locked]
+    public ?int $initialRoleId = null;
+
     public function mount(
         RateService $ratesService,
         RoleService $roleService,
@@ -47,8 +51,27 @@ class extends Component
     ) {
         $this->user = $user;
         $this->form->from($user);
+        $this->initialRoleId = $this->form->role_id;
         $this->rates = $ratesService->getRates();
-        $this->roles = $roleService->getRoleOptions();
+        $roleOptions = $roleService->getRoleOptions();
+        $this->roles = UserProfileAccess::filterAssignableRoleOptions($roleOptions);
+
+        if (! UserProfileAccess::canChangeTargetRole($user)) {
+            $currentRoleId = $user->roles->first()?->id;
+            $hasCurrent = $currentRoleId !== null && collect($this->roles)->contains(
+                static fn (array $option): bool => (int) ($option['value'] ?? 0) === (int) $currentRoleId
+            );
+
+            if (! $hasCurrent && $currentRoleId !== null) {
+                $currentOption = collect($roleOptions)->first(
+                    static fn (array $option): bool => (int) ($option['value'] ?? 0) === (int) $currentRoleId
+                );
+
+                if ($currentOption !== null) {
+                    $this->roles[] = $currentOption;
+                }
+            }
+        }
     }
 
     public function rendering($view): void
@@ -70,6 +93,12 @@ class extends Component
     public function canEditUserAdminFields(): bool
     {
         return UserProfileAccess::canEditAdminFields();
+    }
+
+    #[Computed]
+    public function canChangeUserRole(): bool
+    {
+        return UserProfileAccess::canChangeTargetRole($this->user);
     }
 
     #[Computed]
@@ -149,24 +178,22 @@ class extends Component
             }
         }
 
+        $oldImagePath = $this->user->image_path;
+        $newStoredPhotoPath = null;
+
         // TODO: Вынести в репозиторий
         try {
             // Если пользователь запросил удаление фото
             if ($this->form->delete_photo && empty($this->form->photo)) {
-                if ($this->user->image_path) {
-                    Storage::disk('public')->delete($this->user->image_path);
-                }
                 $this->form->image_path = null;
             }
             // Если загружено новое фото
             elseif ($this->form->photo) {
-                if ($this->user->image_path) {
-                    Storage::disk('public')->delete($this->user->image_path);
-                }
-                $this->form->image_path = $this->form->photo->store('user_photos', 'public');
+                $newStoredPhotoPath = $this->form->photo->store('user_photos', 'public');
+                $this->form->image_path = $newStoredPhotoPath;
             } else {
                 // Фото не меняли — оставить прежний путь
-                $this->form->image_path = $this->user->image_path;
+                $this->form->image_path = $oldImagePath;
             }
         } catch (\Error $exception) {
             dd($exception);
@@ -186,6 +213,32 @@ class extends Component
             unset($data['password']);
         }
 
+        if (! UserProfileAccess::canEditAdminFields()) {
+            $data = UserProfileAccess::mergeSavePayload($this->user, $data);
+        }
+
+        if (array_key_exists('role_id', $data)) {
+            $requestedRoleId = $data['role_id'] !== null ? (int) $data['role_id'] : null;
+            $roleChangedInForm = $requestedRoleId !== null
+                && $requestedRoleId !== $this->initialRoleId;
+
+            if (! $roleChangedInForm) {
+                unset($data['role_id']);
+            } else {
+                if (! UserProfileAccess::canChangeTargetRole($this->user)
+                    || ! UserProfileAccess::canAssignRoleId($requestedRoleId)
+                ) {
+                    throw UnauthorizedException::forPermissions(
+                        SystemSettingsSectionPermissions::editPermissionNames(
+                            SystemSettingsSectionPermissions::users()
+                        )
+                    );
+                }
+
+                $data['expected_role_id'] = $this->initialRoleId;
+            }
+        }
+
         $data = UserProfileAccess::mergeSavePayload($this->user, $data);
 
         if ($this->canEditUserAdminFields) {
@@ -194,7 +247,19 @@ class extends Component
             unset($data['account_status']);
         }
 
-        $userService->update((int) $this->user->id, $data);
+        try {
+            $userService->update((int) $this->user->id, $data);
+        } catch (\Throwable $exception) {
+            if ($newStoredPhotoPath !== null) {
+                Storage::disk('public')->delete($newStoredPhotoPath);
+            }
+
+            throw $exception;
+        }
+
+        if ($oldImagePath && $this->form->image_path !== $oldImagePath) {
+            Storage::disk('public')->delete($oldImagePath);
+        }
 
         if (! $this->form->enable_notifications) {
             $notificationService->markAllAsRead((int) $this->user->id);
@@ -203,6 +268,7 @@ class extends Component
         $this->form->clearPasswordFields();
         $this->user = $this->user->fresh();
         $this->form->from($this->user);
+        $this->initialRoleId = $this->form->role_id;
 
         if ($passwordChanged) {
             session()->flash('password_updated', 'Пароль успешно обновлен');
