@@ -51,6 +51,11 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertDoesNotMatchRegularExpression('/echo \'admin_ok\';\s*"\s*\|\| true/', $script);
         $this->assertStringContainsString('admin1234', $script);
         $this->assertStringContainsString('curl -fsS -o /dev/null "https://${HOST}/login"', $script);
+        $buildPos = strpos($script, 'rsync -az --delete "${BUILD_WT}/public/build/"');
+        $loginPos = strpos($script, 'curl -fsS -o /dev/null "https://${HOST}/login"');
+        $this->assertNotFalse($buildPos);
+        $this->assertNotFalse($loginPos);
+        $this->assertLessThan($loginPos, $buildPos, 'public/build must be copied before login check');
     }
 
     #[Test]

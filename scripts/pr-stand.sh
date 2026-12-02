@@ -321,13 +321,19 @@ if [[ ! -d "/etc/letsencrypt/live/${HOST}" ]]; then
   systemctl reload nginx
 fi
 
-curl -fsS -o /dev/null "https://${HOST}/login"
-
 echo "STAND_OK ${HOST} ${COMMIT}"
 REMOTE
 
 echo "==> public/build"
 rsync -az --delete "${BUILD_WT}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
+
+echo "==> проверка страницы входа после сборки"
+ssh "${STAGING_HOST}" bash -s -- "${HOST}" <<'REMOTE'
+set -euo pipefail
+HOST="$1"
+curl -fsS -o /dev/null "https://${HOST}/login"
+echo "LOGIN_OK ${HOST}"
+REMOTE
 
 echo "OK: https://${HOST} (${COMMIT:0:7})"
 echo "Вход стенда: admin / admin1234"

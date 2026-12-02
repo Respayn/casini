@@ -6,10 +6,12 @@ use App\Models\User;
 use App\Services\YandexDirectAuthService;
 use App\Services\YandexDirectService;
 use Database\Seeders\IntegrationSeeder;
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -31,7 +33,10 @@ class YandexDirectOAuthCallbackTest extends TestCase
         ]);
     }
 
-    private function issueState(User $user, array $query): string
+    /**
+     * @return array{state: string, session_id: string}
+     */
+    private function issueState(User $user, array $query): array
     {
         $response = $this->actingAs($user)->get(route('yandex_direct.oauth.redirect', $query));
         $response->assertRedirect();
@@ -41,13 +46,27 @@ class YandexDirectOAuthCallbackTest extends TestCase
         $this->assertNotEmpty($params['state'] ?? null);
         $this->assertLessThan(1024, strlen((string) $params['state']));
 
-        return (string) $params['state'];
+        return [
+            'state' => (string) $params['state'],
+            'session_id' => (string) $this->app['session']->getId(),
+        ];
+    }
+
+    private function callbackAs(User $user, string $sessionId, array $query): TestResponse
+    {
+        $cookie = (string) config('session.cookie');
+        // Сырая кука сессии иначе расшифровывается middleware и теряется.
+        EncryptCookies::except([$cookie]);
+
+        return $this->actingAs($user)
+            ->withUnencryptedCookie($cookie, $sessionId)
+            ->get(route('yandex_direct.oauth.callback', $query));
     }
 
     #[Test]
     public function test_oauth_callback_popup_returns_post_message_view(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create(['is_active' => true]);
 
         $this->mock(YandexDirectAuthService::class, function ($mock) {
             $mock->shouldReceive('exchangeCode')
@@ -69,16 +88,16 @@ class YandexDirectOAuthCallbackTest extends TestCase
             ]),
         ]);
 
-        $state = $this->issueState($user, [
+        $issued = $this->issueState($user, [
             'project_id' => 1,
             'cache_data_id' => 'lw-test',
             'popup' => 1,
         ]);
 
-        $response = $this->actingAs($user)->get(route('yandex_direct.oauth.callback', [
+        $response = $this->callbackAs($user, $issued['session_id'], [
             'code' => 'auth-code',
-            'state' => $state,
-        ]));
+            'state' => $issued['state'],
+        ]);
 
         $response->assertOk();
         $response->assertViewIs('oauth.yandex-direct-popup-complete');
@@ -102,7 +121,7 @@ class YandexDirectOAuthCallbackTest extends TestCase
     #[Test]
     public function test_oauth_callback_popup_invalid_grant_returns_error_view(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create(['is_active' => true]);
 
         $this->mock(YandexDirectAuthService::class, function ($mock) {
             $mock->shouldReceive('exchangeCode')
@@ -110,16 +129,16 @@ class YandexDirectOAuthCallbackTest extends TestCase
                 ->andThrow(new \RuntimeException('Failed to get access token: invalid_grant'));
         });
 
-        $state = $this->issueState($user, [
+        $issued = $this->issueState($user, [
             'project_id' => 1,
             'cache_data_id' => 'lw-test',
             'popup' => 1,
         ]);
 
-        $response = $this->actingAs($user)->get(route('yandex_direct.oauth.callback', [
+        $response = $this->callbackAs($user, $issued['session_id'], [
             'code' => 'expired-code',
-            'state' => $state,
-        ]));
+            'state' => $issued['state'],
+        ]);
 
         $response->assertStatus(400);
         $response->assertViewIs('oauth.yandex-direct-oauth-unconfigured');
@@ -130,7 +149,7 @@ class YandexDirectOAuthCallbackTest extends TestCase
     #[Test]
     public function test_oauth_callback_without_popup_redirects_to_project_form(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create(['is_active' => true]);
 
         $this->mock(YandexDirectAuthService::class, function ($mock) {
             $mock->shouldReceive('exchangeCode')
@@ -151,16 +170,16 @@ class YandexDirectOAuthCallbackTest extends TestCase
             ]),
         ]);
 
-        $state = $this->issueState($user, [
+        $issued = $this->issueState($user, [
             'project_id' => 42,
             'cache_data_id' => 'lw-test',
             'popup' => 0,
         ]);
 
-        $response = $this->actingAs($user)->get(route('yandex_direct.oauth.callback', [
+        $response = $this->callbackAs($user, $issued['session_id'], [
             'code' => 'auth-code',
-            'state' => $state,
-        ]));
+            'state' => $issued['state'],
+        ]);
 
         $response->assertRedirect();
         $location = $response->headers->get('Location');
@@ -197,7 +216,7 @@ class YandexDirectOAuthCallbackTest extends TestCase
     #[Test]
     public function test_oauth_callback_popup_writes_local_storage_done_key(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create(['is_active' => true]);
 
         $this->mock(YandexDirectAuthService::class, function ($mock) {
             $mock->shouldReceive('exchangeCode')
@@ -218,16 +237,16 @@ class YandexDirectOAuthCallbackTest extends TestCase
             ]),
         ]);
 
-        $state = $this->issueState($user, [
+        $issued = $this->issueState($user, [
             'project_id' => 1,
             'cache_data_id' => 'lw-storage-test',
             'popup' => 1,
         ]);
 
-        $response = $this->actingAs($user)->get(route('yandex_direct.oauth.callback', [
+        $response = $this->callbackAs($user, $issued['session_id'], [
             'code' => 'auth-code',
-            'state' => $state,
-        ]));
+            'state' => $issued['state'],
+        ]);
 
         $response->assertOk();
         $response->assertSee('casini_yandex_direct_oauth_done', false);
@@ -239,17 +258,18 @@ class YandexDirectOAuthCallbackTest extends TestCase
     #[Test]
     public function test_oauth_callback_rejects_guest_without_relay(): void
     {
-        $user = User::factory()->create();
-        $state = $this->issueState($user, [
+        $user = User::factory()->create(['is_active' => true]);
+        $issued = $this->issueState($user, [
             'project_id' => 1,
             'popup' => 1,
         ]);
 
         auth()->logout();
 
+        // Без куки сессии: иначе возврат снова увидит вошедшего пользователя.
         $response = $this->get(route('yandex_direct.oauth.callback', [
             'code' => 'auth-code',
-            'state' => $state,
+            'state' => $issued['state'],
         ]));
 
         $response->assertRedirect(route('login'));

@@ -29,7 +29,7 @@ class YandexDirectOAuthRedirectGuardTest extends TestCase
             'services.yandex_direct.redirect_uri' => null,
         ]);
 
-        $user = User::factory()->create();
+        $user = User::factory()->create(['is_active' => true]);
         $agency = Agency::factory()->create();
         $user->agencies()->attach($agency->id);
 
@@ -53,7 +53,7 @@ class YandexDirectOAuthRedirectGuardTest extends TestCase
             'services.yandex_direct.redirect_uri' => 'https://example.test/yandex-direct/callback',
         ]);
 
-        $user = User::factory()->create();
+        $user = User::factory()->create(['is_active' => true]);
         $agency = Agency::factory()->create();
         $user->agencies()->attach($agency->id);
 
