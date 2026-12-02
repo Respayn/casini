@@ -357,4 +357,50 @@ class UserRoleUpdateTest extends TestCase
         $this->target->refresh();
         $this->assertTrue($this->target->hasRole(RoleEnum::SEO_SPECIALIST->value));
     }
+
+    public function test_saving_name_from_stale_form_keeps_role_changed_in_another_card(): void
+    {
+        $seoRole = Role::findByName(RoleEnum::SEO_SPECIALIST->value);
+
+        $firstCard = Livewire::test('pages::system-settings.users-edit', ['user' => $this->target]);
+        $secondCard = Livewire::test('pages::system-settings.users-edit', ['user' => $this->target]);
+
+        $firstCard
+            ->set('form.role_id', $seoRole->id)
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $secondCard
+            ->set('form.first_name', 'ОбновлённоеИмя')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->target->refresh();
+        $this->assertSame('ОбновлённоеИмя', $this->target->first_name);
+        $this->assertTrue($this->target->hasRole(RoleEnum::SEO_SPECIALIST->value));
+        $this->assertFalse($this->target->hasRole(RoleEnum::MANAGER->value));
+    }
+
+    public function test_explicit_role_change_from_stale_form_fails_with_conflict_error(): void
+    {
+        $seoRole = Role::findByName(RoleEnum::SEO_SPECIALIST->value);
+        $krRole = Role::findByName(RoleEnum::CA_SPECIALIST->value);
+
+        $firstCard = Livewire::test('pages::system-settings.users-edit', ['user' => $this->target]);
+        $secondCard = Livewire::test('pages::system-settings.users-edit', ['user' => $this->target]);
+
+        $firstCard
+            ->set('form.role_id', $seoRole->id)
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $secondCard
+            ->set('form.role_id', $krRole->id)
+            ->call('save')
+            ->assertHasErrors(['form.role_id']);
+
+        $this->target->refresh();
+        $this->assertTrue($this->target->hasRole(RoleEnum::SEO_SPECIALIST->value));
+        $this->assertFalse($this->target->hasRole(RoleEnum::CA_SPECIALIST->value));
+    }
 }

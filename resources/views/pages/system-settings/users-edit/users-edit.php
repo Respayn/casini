@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Livewire\WithFileUploads;
@@ -40,6 +41,9 @@ class extends Component
 
     public ?string $deleteError = null;
 
+    #[Locked]
+    public ?int $initialRoleId = null;
+
     public function mount(
         RateService $ratesService,
         RoleService $roleService,
@@ -47,6 +51,7 @@ class extends Component
     ) {
         $this->user = $user;
         $this->form->from($user);
+        $this->initialRoleId = $this->form->role_id;
         $this->rates = $ratesService->getRates();
         $roleOptions = $roleService->getRoleOptions();
         $this->roles = UserProfileAccess::filterAssignableRoleOptions($roleOptions);
@@ -216,21 +221,29 @@ class extends Component
 
         if (array_key_exists('role_id', $data)) {
             $requestedRoleId = $data['role_id'] !== null ? (int) $data['role_id'] : null;
-            $currentPrimaryRoleId = $this->user->roles->first()?->id;
-            $roleIsChanging = $requestedRoleId !== null
-                && (int) $currentPrimaryRoleId !== $requestedRoleId;
+            $roleChangedInForm = $requestedRoleId !== null
+                && $requestedRoleId !== $this->initialRoleId;
 
-            if ($roleIsChanging
-                && (
-                    ! UserProfileAccess::canChangeTargetRole($this->user)
+            if (! $roleChangedInForm) {
+                unset($data['role_id']);
+            } else {
+                if (! UserProfileAccess::canChangeTargetRole($this->user)
                     || ! UserProfileAccess::canAssignRoleId($requestedRoleId)
-                )
-            ) {
-                throw UnauthorizedException::forPermissions(
-                    SystemSettingsSectionPermissions::editPermissionNames(
-                        SystemSettingsSectionPermissions::users()
-                    )
-                );
+                ) {
+                    throw UnauthorizedException::forPermissions(
+                        SystemSettingsSectionPermissions::editPermissionNames(
+                            SystemSettingsSectionPermissions::users()
+                        )
+                    );
+                }
+
+                $currentPrimaryRoleId = $this->user->fresh(['roles'])?->roles->first()?->id;
+
+                if ((int) $currentPrimaryRoleId !== (int) $this->initialRoleId) {
+                    throw ValidationException::withMessages([
+                        'form.role_id' => 'Роль пользователя уже изменилась. Обновите страницу и повторите попытку.',
+                    ]);
+                }
             }
         }
 
@@ -251,6 +264,7 @@ class extends Component
         $this->form->clearPasswordFields();
         $this->user = $this->user->fresh();
         $this->form->from($this->user);
+        $this->initialRoleId = $this->form->role_id;
 
         if ($passwordChanged) {
             session()->flash('password_updated', 'Пароль успешно обновлен');
