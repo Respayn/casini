@@ -88,8 +88,9 @@ class UserProfileAccess
     }
 
     /**
-     * Сменить роль можно у человека из агентства в шапке, которым редактор вправе управлять.
-     * Свою роль менять нельзя. Администратор может менять роль и в другом агентстве.
+     * Сменить роль можно у человека из агентства в шапке, если редактор управляет
+     * всеми агентствами этого человека и вправе снимать его текущую роль.
+     * Свою роль менять нельзя. Администратор может менять и снимать любую роль.
      */
     public static function canChangeTargetRole(User $target, ?User $actor = null): bool
     {
@@ -107,6 +108,14 @@ class UserProfileAccess
             return true;
         }
 
+        $target->loadMissing('roles.permissions');
+
+        foreach ($target->roles as $currentRole) {
+            if (! self::canAssignRole($currentRole, $actor)) {
+                return false;
+            }
+        }
+
         $sessionAgencyId = session('current_agency_id');
         $agencyId = is_numeric($sessionAgencyId) ? (int) $sessionAgencyId : null;
 
@@ -114,9 +123,19 @@ class UserProfileAccess
             return false;
         }
 
-        return $target->agencies()
-            ->where('agencies.id', $agencyId)
-            ->exists();
+        $targetAgencyIds = $target->agencies()
+            ->pluck('agencies.id')
+            ->map(static fn ($id): int => (int) $id);
+
+        if ($targetAgencyIds->isEmpty() || ! $targetAgencyIds->contains($agencyId)) {
+            return false;
+        }
+
+        $actorAgencyIds = $actor->agencies()
+            ->pluck('agencies.id')
+            ->map(static fn ($id): int => (int) $id);
+
+        return $targetAgencyIds->diff($actorAgencyIds)->isEmpty();
     }
 
     public static function canAssignRole(Role $role, ?User $actor = null, ?Collection $actorPermissionNames = null): bool

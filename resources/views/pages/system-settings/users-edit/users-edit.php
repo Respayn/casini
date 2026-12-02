@@ -91,6 +91,12 @@ class extends Component
     }
 
     #[Computed]
+    public function canChangeUserRole(): bool
+    {
+        return UserProfileAccess::canChangeTargetRole($this->user);
+    }
+
+    #[Computed]
     public function canDeleteUser(): bool
     {
         return ! $this->isOwnProfile

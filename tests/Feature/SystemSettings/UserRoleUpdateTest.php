@@ -273,4 +273,88 @@ class UserRoleUpdateTest extends TestCase
         $this->target->refresh();
         $this->assertSame($newEmail, $this->target->email);
     }
+
+    public function test_editor_without_admin_cannot_downgrade_admin_in_same_agency(): void
+    {
+        $adminUser = User::factory()->create([
+            'is_active' => true,
+            'login' => 'same_agency_admin_'.uniqid(),
+        ]);
+        $adminUser->assignRole(RoleEnum::ADMIN->value);
+        $adminUser->agencies()->attach($this->agency->id);
+
+        $seoRole = Role::findByName(RoleEnum::SEO_SPECIALIST->value);
+
+        $component = Livewire::test('pages::system-settings.users-edit', ['user' => $adminUser]);
+        $this->assertFalse($component->get('canChangeUserRole'));
+
+        $component
+            ->set('form.role_id', $seoRole->id)
+            ->call('save')
+            ->assertForbidden();
+
+        $adminUser->refresh();
+        $this->assertTrue($adminUser->hasRole(RoleEnum::ADMIN->value));
+        $this->assertFalse($adminUser->hasRole(RoleEnum::SEO_SPECIALIST->value));
+    }
+
+    public function test_editor_without_admin_cannot_downgrade_custom_role_with_higher_permissions(): void
+    {
+        $customRole = Role::create([
+            'name' => 'custom_higher_'.uniqid(),
+            'display_name' => 'Сверхроль',
+            'guard_name' => 'web',
+        ]);
+        $customRole->syncPermissions(['edit system settings roles and permissions']);
+
+        $privilegedTarget = User::factory()->create([
+            'is_active' => true,
+            'login' => 'privileged_target_'.uniqid(),
+        ]);
+        $privilegedTarget->assignRole($customRole);
+        $privilegedTarget->agencies()->attach($this->agency->id);
+
+        $seoRole = Role::findByName(RoleEnum::SEO_SPECIALIST->value);
+
+        $component = Livewire::test('pages::system-settings.users-edit', ['user' => $privilegedTarget]);
+        $this->assertFalse($component->get('canChangeUserRole'));
+
+        $component
+            ->set('form.role_id', $seoRole->id)
+            ->call('save')
+            ->assertForbidden();
+
+        $privilegedTarget->refresh();
+        $this->assertTrue($privilegedTarget->hasRole($customRole->name));
+        $this->assertFalse($privilegedTarget->hasRole(RoleEnum::SEO_SPECIALIST->value));
+    }
+
+    public function test_editor_cannot_change_role_of_user_belonging_to_additional_unmanaged_agency(): void
+    {
+        $otherAgency = Agency::factory()->create();
+        $this->target->agencies()->attach($otherAgency->id);
+
+        $seoRole = Role::findByName(RoleEnum::SEO_SPECIALIST->value);
+
+        $component = Livewire::test('pages::system-settings.users-edit', ['user' => $this->target]);
+        $this->assertFalse($component->get('canChangeUserRole'));
+
+        $component
+            ->set('form.role_id', $seoRole->id)
+            ->call('save')
+            ->assertForbidden();
+
+        $this->target->refresh();
+        $this->assertTrue($this->target->hasRole(RoleEnum::MANAGER->value));
+
+        $this->editor->agencies()->attach($otherAgency->id);
+
+        Livewire::test('pages::system-settings.users-edit', ['user' => $this->target])
+            ->set('form.role_id', $seoRole->id)
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->target->refresh();
+        $this->assertTrue($this->target->hasRole(RoleEnum::SEO_SPECIALIST->value));
+    }
 }

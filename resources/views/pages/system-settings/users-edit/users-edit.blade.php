@@ -35,6 +35,7 @@
                 'showInlineActions' => false,
                 'isOwnProfile' => $this->isOwnProfile,
                 'canEditUserAdminFields' => $this->canEditUserAdminFields,
+                'canChangeUserRole' => $this->canChangeUserRole,
                 'canDeleteUser' => $this->canDeleteUser,
             ])
         </div>
