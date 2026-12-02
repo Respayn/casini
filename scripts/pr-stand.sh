@@ -191,6 +191,14 @@ take = [
 ]
 # SESSION_DOMAIN / DB_URL / MAIL_* и секреты интеграций общего staging намеренно не берём
 forbidden = {"DB_URL", "SESSION_DOMAIN", "MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME", "MAIL_SCHEME"}
+allowed_integration_keys = {
+    "YANDEX_DIRECT_CLIENT_ID", "YANDEX_DIRECT_CLIENT_SECRET", "YANDEX_DIRECT_REDIRECT_URI",
+    "YANDEX_METRIKA_CLIENT_ID", "YANDEX_METRIKA_CLIENT_SECRET", "YANDEX_METRIKA_REDIRECT_URI",
+    "OAUTH_BRIDGE_SECRET",
+    "YANDEX_SMARTCAPTCHA_ENABLED", "YANDEX_SMARTCAPTCHA_CLIENT_KEY", "YANDEX_SMARTCAPTCHA_SERVER_KEY",
+    "GOOGLE_SHEETS_CLIENT_ID", "GOOGLE_SHEETS_CLIENT_SECRET", "GOOGLE_SHEETS_REDIRECT_URI",
+    "CALLIBRI_API_URL",
+}
 out = {k: src_map[k] for k in take if k in src_map and k not in forbidden}
 tpl_path = Path("${PR_STAND_ENV_TEMPLATE}")
 if tpl_path.is_file():
@@ -198,7 +206,7 @@ if tpl_path.is_file():
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, _, v = line.partition("=")
-        if k not in forbidden:
+        if k in allowed_integration_keys:
             out[k] = v
 out.update({
     "APP_URL": "https://${HOST}",
@@ -231,7 +239,7 @@ PY
   fi
   chown "${STAND_USER}:${STAND_USER}" .env
   chmod 600 .env
-elif [[ -f "${PR_STAND_ENV_TEMPLATE}" ]]; then
+else
   python3 - <<PY
 from pathlib import Path
 
@@ -252,17 +260,27 @@ legacy_shared_keys = {
     "GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON",
     "CALLIBRI_API_URL",
 }
+allowed_integration_keys = {
+    "YANDEX_DIRECT_CLIENT_ID", "YANDEX_DIRECT_CLIENT_SECRET", "YANDEX_DIRECT_REDIRECT_URI",
+    "YANDEX_METRIKA_CLIENT_ID", "YANDEX_METRIKA_CLIENT_SECRET", "YANDEX_METRIKA_REDIRECT_URI",
+    "OAUTH_BRIDGE_SECRET",
+    "YANDEX_SMARTCAPTCHA_ENABLED", "YANDEX_SMARTCAPTCHA_CLIENT_KEY", "YANDEX_SMARTCAPTCHA_SERVER_KEY",
+    "GOOGLE_SHEETS_CLIENT_ID", "GOOGLE_SHEETS_CLIENT_SECRET", "GOOGLE_SHEETS_REDIRECT_URI",
+    "CALLIBRI_API_URL",
+}
 forbidden = {"DB_URL", "SESSION_DOMAIN", "MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME", "MAIL_SCHEME"}
 for k in list(cur_map.keys()):
     if k in legacy_shared_keys or k in forbidden:
         cur_map.pop(k, None)
 
-for line in Path("${PR_STAND_ENV_TEMPLATE}").read_text().splitlines():
-    if not line or line.startswith("#") or "=" not in line:
-        continue
-    k, _, v = line.partition("=")
-    if k not in forbidden:
-        cur_map[k] = v
+tpl_path = Path("${PR_STAND_ENV_TEMPLATE}")
+if tpl_path.is_file():
+    for line in tpl_path.read_text().splitlines():
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        if k in allowed_integration_keys:
+            cur_map[k] = v
 
 cur_map["APP_URL"] = "https://${HOST}"
 cur_map["DB_DATABASE"] = "${DB_NAME}"

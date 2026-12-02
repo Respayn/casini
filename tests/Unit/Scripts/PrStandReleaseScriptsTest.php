@@ -342,7 +342,12 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('deploy-smoke-probe.txt', $script);
         $this->assertStringContainsString('deploy-prev-commit.txt', $script);
         $this->assertStringContainsString('RESUME_SMOKE_ONLY', $script);
-        $this->assertStringContainsString('migrate:status', $script);
+        $this->assertStringContainsString('casini-mig-compat', $script);
+        $compatPos = strpos($script, 'casini-mig-compat');
+        $migratePos = strpos($script, 'sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force');
+        $this->assertNotFalse($compatPos);
+        $this->assertNotFalse($migratePos);
+        $this->assertLessThan($migratePos, $compatPos, 'compat check on temp DB must run before prod migrate');
         $this->assertStringContainsString('повторная выкладка того же коммита запрещена', $script);
         $this->assertStringContainsString('deploy-commit.txt', $script);
         $this->assertStringContainsString('deploy-smoke-verified.txt', $script);
@@ -378,6 +383,7 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('open_basedir', $script);
         $this->assertStringContainsString('auth_basic', $script);
         $this->assertStringContainsString('PR_STAND_ENV_TEMPLATE', $script);
+        $this->assertStringContainsString('allowed_integration_keys', $script);
         $this->assertStringContainsString('AUTH_CRED_FILE', $script);
         $this->assertStringContainsString('HTTP_CODE}" != "200"', $script);
         $this->assertStringContainsString('userdel "${STAND_USER}"', $script);

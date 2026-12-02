@@ -186,18 +186,37 @@ if [[ "${ALLOW_DESTRUCTIVE}" != "1" ]] && printf '%s' "${PRETEND_OUT}" | grep -q
   exit 1
 fi
 
-sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force
-
 PREV_RELEASE=""
 if [[ -L "${WWW_DIR}" ]]; then
   PREV_RELEASE="$(readlink -f "${WWW_DIR}")"
 fi
-if [[ -n "${PREV_RELEASE}" && -f "${PREV_RELEASE}/artisan" ]]; then
-  if ! sudo -u "${WEB_USER}" "${PHP[@]}" "${PREV_RELEASE}/artisan" migrate:status >/dev/null 2>&1; then
-    echo "ERROR: предыдущий релиз ${PREV_RELEASE} несовместим с мигрированной схемой БД" >&2
+if [[ -n "${PREV_RELEASE}" && -f "${PREV_RELEASE}/artisan" && -f "${PREV_RELEASE}/vendor/autoload.php" ]]; then
+  COMPAT_DB="$(mktemp "${TMPDIR:-/tmp}/casini-mig-compat.XXXXXX.sqlite")"
+  cleanup_compat_db() { rm -f "${COMPAT_DB}"; }
+  trap cleanup_compat_db RETURN
+  DB_CONNECTION=sqlite DB_DATABASE="${COMPAT_DB}" "${PHP[@]}" "${PREV_RELEASE}/artisan" migrate --force >/dev/null
+  DB_CONNECTION=sqlite DB_DATABASE="${COMPAT_DB}" "${PHP[@]}" "${RELEASE_DIR}/artisan" migrate --force >/dev/null
+  if ! DB_CONNECTION=sqlite DB_DATABASE="${COMPAT_DB}" "${PHP[@]}" -r '
+    require $argv[1]."/vendor/autoload.php";
+    $app = require $argv[1]."/bootstrap/app.php";
+    $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
+    $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    App\Models\User::query()->first();
+    App\Models\Client::query()->first();
+    App\Models\Project::query()->first();
+    App\Models\Integration::query()->first();
+    $res = $kernel->handle(Illuminate\Http\Request::create("/login", "GET"));
+    if ($res->getStatusCode() >= 500) { exit(1); }
+  ' "${PREV_RELEASE}"; then
+    rm -f "${COMPAT_DB}"
+    echo "ERROR: предыдущий релиз ${PREV_RELEASE} несовместим с мигрированной схемой БД (боевая БД не изменена)" >&2
     exit 1
   fi
+  rm -f "${COMPAT_DB}"
+  trap - RETURN
 fi
+
+sudo -u "${WEB_USER}" "${PHP[@]}" artisan migrate --force
 
 mkdir -p "${SHARED_DIR}/storage/app/public"
 printf 'ok\n' > "${SHARED_DIR}/storage/app/public/deploy-smoke-probe.txt"
