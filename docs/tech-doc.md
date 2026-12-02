@@ -1061,9 +1061,15 @@ DNS: одна A-запись `*.test.casini.ru` → `193.107.239.233` (в пан
 
 Версия в UI: `storage/app/deploy-commit.txt` → компонент `x-layout.deploy-commit` (серый SHA справа внизу).
 
+Отметка smoke: `storage/app/deploy-verified.json` (полный SHA + sha256 архива `public/build`). Архив лежит в `storage/app/deploy-artifacts/<sha>.tar.gz` и не затирается при следующей выкладке другого SHA. На прод: `bash scripts/deploy-tested-commit-to-prod.sh <full-sha>` - только если SHA в истории `origin/master`, есть verified именно для него и сумма архива сходится. Код готовится в `/home/c3718/casini.ru/releases/<sha>`, затем копируется в `www` без `.env` и `storage`. Откат каталога релиза **не** возвращает схему базы.
+
+Сборка test: `deploy-master-to-test.sh` берёт фронт из временного `git worktree` точного SHA `origin/master`, текущую ветку разработчика не переключает.
+
+Стенд `pr-stand.sh`: свой короткий `.env` (адрес стенда, новый `APP_KEY`, БД `casini_pr_N`, `QUEUE_CONNECTION=sync`, ключи Директа/Метрики, `OAUTH_BRIDGE_SECRET`). `DB_URL`, почту, `SESSION_DOMAIN` и чужой `APP_KEY` не копирует. Вход: `admin` / `admin1234` без `UserSeeder`. При `update` с уже выпущенным сертификатом Nginx сразу на 443; Certbot только если сертификата ещё нет, ошибка Certbot = ошибка скрипта.
+
 ### Дверь OAuth для стендов (Директ / Метрика)
 
-Яндекс принимает только `YANDEX_*_REDIRECT_URI` с test.casini.ru. Стенд оборачивает `state` подписью `OAUTH_BRIDGE_SECRET`; callback на test пересылает `code` на `prN` без обмена токенов. Обмен кода на ключи делает стенд, передавая redirect_uri test. Callback-маршруты публичные (без `auth`), чтобы дверь работала без сессии теста.
+Яндекс принимает только `YANDEX_*_REDIRECT_URI` с test.casini.ru. На стенде в Яндекс уходит короткий подписанный `state` (номер + хост + провайдер + срок); контекст лежит в кэше стенда 15 минут. Callback на test пересылает `code` на `prN` без обмена токенов (гость может только переслать валидную подпись). Обмен кода на ключи делает стенд/test/prod только для вошедшего пользователя: state одноразовый и совпадает с пользователем и сессией. На test/prod без двери state по-прежнему Crypt, внутрь добавлены пользователь, сессия и одноразовый номер.
 
 Переменная: `OAUTH_BRIDGE_SECRET` (только test + стенды, не прод). Значение одно и то же; в git/чат не писать.
 

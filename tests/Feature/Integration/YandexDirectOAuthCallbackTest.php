@@ -24,10 +24,24 @@ class YandexDirectOAuthCallbackTest extends TestCase
         $this->seed(IntegrationSeeder::class);
 
         config([
+            'app.key' => 'base64:'.base64_encode(str_repeat('a', 32)),
             'services.yandex_direct.client_id' => 'test-client-id',
             'services.yandex_direct.client_secret' => 'test-client-secret',
             'services.yandex_direct.redirect_uri' => 'https://example.test/yandex-direct/callback',
         ]);
+    }
+
+    private function issueState(User $user, array $query): string
+    {
+        $response = $this->actingAs($user)->get(route('yandex_direct.oauth.redirect', $query));
+        $response->assertRedirect();
+        $location = $response->headers->get('Location');
+        $this->assertNotNull($location);
+        parse_str(parse_url($location, PHP_URL_QUERY) ?: '', $params);
+        $this->assertNotEmpty($params['state'] ?? null);
+        $this->assertLessThan(1024, strlen((string) $params['state']));
+
+        return (string) $params['state'];
     }
 
     #[Test]
@@ -55,11 +69,11 @@ class YandexDirectOAuthCallbackTest extends TestCase
             ]),
         ]);
 
-        $state = base64_encode(Crypt::encryptString(json_encode([
+        $state = $this->issueState($user, [
             'project_id' => 1,
             'cache_data_id' => 'lw-test',
-            'popup' => true,
-        ])));
+            'popup' => 1,
+        ]);
 
         $response = $this->actingAs($user)->get(route('yandex_direct.oauth.callback', [
             'code' => 'auth-code',
@@ -96,11 +110,11 @@ class YandexDirectOAuthCallbackTest extends TestCase
                 ->andThrow(new \RuntimeException('Failed to get access token: invalid_grant'));
         });
 
-        $state = base64_encode(Crypt::encryptString(json_encode([
+        $state = $this->issueState($user, [
             'project_id' => 1,
             'cache_data_id' => 'lw-test',
-            'popup' => true,
-        ])));
+            'popup' => 1,
+        ]);
 
         $response = $this->actingAs($user)->get(route('yandex_direct.oauth.callback', [
             'code' => 'expired-code',
@@ -137,11 +151,11 @@ class YandexDirectOAuthCallbackTest extends TestCase
             ]),
         ]);
 
-        $state = base64_encode(Crypt::encryptString(json_encode([
+        $state = $this->issueState($user, [
             'project_id' => 42,
             'cache_data_id' => 'lw-test',
-            'popup' => false,
-        ])));
+            'popup' => 0,
+        ]);
 
         $response = $this->actingAs($user)->get(route('yandex_direct.oauth.callback', [
             'code' => 'auth-code',
@@ -204,11 +218,11 @@ class YandexDirectOAuthCallbackTest extends TestCase
             ]),
         ]);
 
-        $state = base64_encode(Crypt::encryptString(json_encode([
+        $state = $this->issueState($user, [
             'project_id' => 1,
             'cache_data_id' => 'lw-storage-test',
-            'popup' => true,
-        ])));
+            'popup' => 1,
+        ]);
 
         $response = $this->actingAs($user)->get(route('yandex_direct.oauth.callback', [
             'code' => 'auth-code',
@@ -220,5 +234,24 @@ class YandexDirectOAuthCallbackTest extends TestCase
         $response->assertSee('lw-storage-test', false);
         $response->assertSee('localStorage', false);
         $response->assertSee('3000', false);
+    }
+
+    #[Test]
+    public function test_oauth_callback_rejects_guest_without_relay(): void
+    {
+        $user = User::factory()->create();
+        $state = $this->issueState($user, [
+            'project_id' => 1,
+            'popup' => 1,
+        ]);
+
+        auth()->logout();
+
+        $response = $this->get(route('yandex_direct.oauth.callback', [
+            'code' => 'auth-code',
+            'state' => $state,
+        ]));
+
+        $response->assertRedirect(route('login'));
     }
 }

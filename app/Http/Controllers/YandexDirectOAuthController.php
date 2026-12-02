@@ -11,6 +11,7 @@ use App\Support\OAuth\PrStandOAuthBridge;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use RuntimeException;
 
 class YandexDirectOAuthController
 {
@@ -44,17 +45,14 @@ class YandexDirectOAuthController
                 ->with('error', $message);
         }
 
-        $stateData = json_encode([
-            'project_id' => $request->input('project_id'),
-            'cache_data_id' => $request->input('cache_data_id'),
-            'popup' => $request->boolean('popup'),
-        ]);
-        $encryptedState = Crypt::encryptString($stateData);
-        $innerState = base64_encode($encryptedState);
-        $state = $this->oauthBridge->encodeStateForRequest(
+        $state = $this->oauthBridge->issueState(
             $request,
-            $innerState,
-            '/yandex-direct/callback'
+            [
+                'project_id' => $request->input('project_id'),
+                'cache_data_id' => $request->input('cache_data_id'),
+                'popup' => $request->boolean('popup'),
+            ],
+            PrStandOAuthBridge::PROVIDER_DIRECT
         );
 
         $scopes = [
@@ -93,22 +91,17 @@ class YandexDirectOAuthController
                 return redirect()->route('login')->with('error', 'Некорректный параметр состояния.');
             }
 
-            return redirect()->away($this->oauthBridge->standCallbackUrl($envelope, $code));
+            return redirect()->away($this->oauthBridge->standCallbackUrl($envelope, $code, $stateParam));
         }
 
-        // Декодируем из base64
-        $encryptedState = base64_decode($stateParam);
-
-        if (! $encryptedState) {
-            return redirect()->route('login')->with('error', 'Некорректный параметр состояния.');
-        }
-
-        // Расшифровываем данные
         try {
-            $stateDataJson = Crypt::decryptString($encryptedState);
-            $stateData = json_decode($stateDataJson, true);
-        } catch (\Exception $e) {
-            return redirect()->route('login')->with('error', 'Не удалось расшифровать параметры состояния.');
+            $stateData = $this->oauthBridge->consumeAuthenticatedState(
+                $request,
+                $stateParam,
+                PrStandOAuthBridge::PROVIDER_DIRECT
+            );
+        } catch (RuntimeException) {
+            return redirect()->route('login')->with('error', 'Некорректный параметр состояния.');
         }
 
         $isPopup = ! empty($stateData['popup']);

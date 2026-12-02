@@ -18,6 +18,7 @@ alwaysApply: true
 - На `/var/www/casini` (test.casini.ru) **нельзя** точечно накатывать файлы из feature-веток (`scp`/`rsync` кусков кода).
 - Проверка ветки PR - только на `prN.test.casini.ru` через `scripts/pr-stand.sh`.
 - Прод (`91.226.83.185` / casini.ru) - только после проверки test и только по явной команде в чате. Базу и `.env` с теста на прод не копировать.
+- Откат каталога релиза на проде **не** возвращает схему базы.
 
 ## Скрипты
 
@@ -29,11 +30,16 @@ bash scripts/pr-stand.sh up 22
 bash scripts/pr-stand.sh update 22
 bash scripts/pr-stand.sh down 22
 bash scripts/deploy-master-to-test.sh
-# только по явной команде:
-bash scripts/deploy-tested-commit-to-prod.sh
+# только по явной команде, SHA из deploy-verified.json на test:
+bash scripts/deploy-tested-commit-to-prod.sh <full-sha>
 ```
+
+- `deploy-master-to-test.sh` собирает фронт из worktree точного SHA `origin/master`.
+- После smoke пишет `deploy-verified.json` и архив `storage/app/deploy-artifacts/<sha>.tar.gz`.
+- `deploy-tested-commit-to-prod.sh` берёт этот архив, готовит `/home/c3718/casini.ru/releases/<sha>`, копирует в `www`.
 
 ## OAuth Директ/Метрика на стенде
 
 Дверь: Яндекс возвращает на test.casini.ru, тот пересылает код на prN.
+Короткий state: номер + хост + провайдер; контекст в кэше стенда.
 Нужен `OAUTH_BRIDGE_SECRET` в `.env` теста и стенда (значение одно). В чат и git не писать.

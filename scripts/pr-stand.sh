@@ -13,6 +13,14 @@ PR_NUMBER="${2:-}"
 MIN_FREE_MB="${MIN_FREE_MB:-800}"
 BASE_DOMAIN="${BASE_DOMAIN:-test.casini.ru}"
 TEST_APP_DIR="${TEST_APP_DIR:-/var/www/casini}"
+BUILD_WT=""
+
+cleanup() {
+  if [[ -n "${BUILD_WT}" && -d "${BUILD_WT}" ]]; then
+    git -C "${ROOT_DIR}" worktree remove --force "${BUILD_WT}" >/dev/null 2>&1 || rm -rf "${BUILD_WT}"
+  fi
+}
+trap cleanup EXIT
 
 usage() {
   echo "Usage: $0 up|update|down <pr-number>" >&2
@@ -55,13 +63,12 @@ DB_NAME="$3"
 NGINX_SITE="$4"
 rm -f "/etc/nginx/sites-enabled/${HOST}"
 rm -f "${NGINX_SITE}"
-nginx -t && systemctl reload nginx || true
+nginx -t && systemctl reload nginx
 if [[ -d "${APP_DIR}" ]]; then
   rm -rf "${APP_DIR}"
 fi
 mysql -e "DROP DATABASE IF EXISTS \`${DB_NAME}\`;" || true
 mysql -e "DROP USER IF EXISTS '${DB_NAME}'@'localhost';" || true
-# сертификат оставляем (может пригодиться); при желании: certbot delete --cert-name HOST
 echo "DOWN_OK ${HOST}"
 REMOTE
     echo "OK: стенд ${HOST} удалён"
@@ -76,15 +83,16 @@ BRANCH="$(echo "${BRANCH_INFO}" | awk '{print $1}')"
 PR_URL="$(echo "${BRANCH_INFO}" | awk '{print $2}')"
 echo "PR #${PR_NUMBER} branch=${BRANCH} ${PR_URL}"
 
-echo "==> Локально: checkout ветки PR и build"
+echo "==> Локально: worktree ветки PR и build"
 git -C "${ROOT_DIR}" fetch origin "${BRANCH}"
+COMMIT="$(git -C "${ROOT_DIR}" rev-parse "origin/${BRANCH}")"
+BUILD_WT="$(mktemp -d "${TMPDIR:-/tmp}/casini-pr-build.XXXXXX")"
+git -C "${ROOT_DIR}" worktree add --detach "${BUILD_WT}" "${COMMIT}"
 (
-  cd "${ROOT_DIR}"
-  git checkout "origin/${BRANCH}"
+  cd "${BUILD_WT}"
   npm ci
   npm run build
 )
-COMMIT="$(git -C "${ROOT_DIR}" rev-parse "origin/${BRANCH}")"
 
 echo "==> Поднимаем/обновляем стенд на сервере"
 ssh "${STAGING_HOST}" bash -s -- \
@@ -114,10 +122,8 @@ git fetch origin "${BRANCH}"
 git checkout -B "${BRANCH}" "origin/${BRANCH}"
 git reset --hard "${COMMIT}"
 
-# .env стенда: копия теста с заменой APP_URL/DB
+# Свой короткий .env стенда (без DB_URL / почты / SESSION_DOMAIN / чужого APP_KEY)
 if [[ ! -f .env ]]; then
-  cp "${TEST_APP_DIR}/.env" .env
-  # новый ключ приложения
   php -r 'echo "base64:".base64_encode(random_bytes(32)), PHP_EOL;' > /tmp/casini-pr-key.txt
   APP_KEY="$(cat /tmp/casini-pr-key.txt)"
   rm -f /tmp/casini-pr-key.txt
@@ -126,39 +132,47 @@ if [[ ! -f .env ]]; then
   mysql -e "CREATE USER IF NOT EXISTS '${DB_NAME}'@'localhost' IDENTIFIED BY '${DB_PASS}';"
   mysql -e "GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${DB_NAME}'@'localhost'; FLUSH PRIVILEGES;"
 
-  # правки .env без печати секретов
   python3 - <<PY
 from pathlib import Path
-p = Path(".env")
-text = p.read_text()
-repl = {
-  "APP_URL": "https://${HOST}",
-  "APP_KEY": """${APP_KEY}""",
-  "DB_DATABASE": "${DB_NAME}",
-  "DB_USERNAME": "${DB_NAME}",
-  "DB_PASSWORD": "${DB_PASS}",
-  "QUEUE_CONNECTION": "sync",
-}
-# OAuth redirect остаётся на test.casini.ru (дверь)
-for line in list(text.splitlines()):
-    pass
-out = []
-seen = set()
-for line in text.splitlines():
+
+src_map = {}
+for line in Path("${TEST_APP_DIR}/.env").read_text().splitlines():
     if not line or line.startswith("#") or "=" not in line:
-        out.append(line)
         continue
     k, _, v = line.partition("=")
-    if k in repl:
-        out.append(f"{k}={repl[k]}")
-        seen.add(k)
-    else:
-        out.append(line)
-for k, v in repl.items():
-    if k not in seen:
-        out.append(f"{k}={v}")
-p.write_text("\n".join(out) + "\n")
+    src_map[k] = v
+
+take = [
+    "APP_NAME", "APP_ENV", "APP_DEBUG", "LOG_CHANNEL",
+    "DB_CONNECTION", "DB_HOST", "DB_PORT",
+    "YANDEX_DIRECT_CLIENT_ID", "YANDEX_DIRECT_CLIENT_SECRET", "YANDEX_DIRECT_REDIRECT_URI",
+    "YANDEX_METRIKA_CLIENT_ID", "YANDEX_METRIKA_CLIENT_SECRET", "YANDEX_METRIKA_REDIRECT_URI",
+    "OAUTH_BRIDGE_SECRET",
+]
+out = {k: src_map[k] for k in take if k in src_map}
+out.update({
+    "APP_URL": "https://${HOST}",
+    "APP_KEY": """${APP_KEY}""",
+    "DB_DATABASE": "${DB_NAME}",
+    "DB_USERNAME": "${DB_NAME}",
+    "DB_PASSWORD": "${DB_PASS}",
+    "QUEUE_CONNECTION": "sync",
+})
+text = "\n".join(f"{k}={v}" for k, v in out.items()) + "\n"
+if "DB_URL=" in text:
+    raise SystemExit("DB_URL must not leak into stand .env")
+if "DB_DATABASE=${DB_NAME}" not in text:
+    raise SystemExit("DB_DATABASE for stand is wrong")
+Path(".env").write_text(text)
 PY
+  if grep -q '^DB_URL=' .env; then
+    echo "ERROR: DB_URL попал в .env стенда" >&2
+    exit 1
+  fi
+  if ! grep -q "^DB_DATABASE=${DB_NAME}$" .env; then
+    echo "ERROR: DB_DATABASE стенда должен быть ${DB_NAME}" >&2
+    exit 1
+  fi
 fi
 
 composer install --no-dev --optimize-autoloader --no-interaction
@@ -167,8 +181,21 @@ if [[ "${ACTION}" == "up" ]]; then
   php artisan migrate --force
   php artisan db:seed --class=RolesTableSeeder --force || true
   php artisan db:seed --class=PermissionSeeder --force || true
-  php artisan db:seed --class=UserSeeder --force || true
   php artisan db:seed --class=IntegrationSeeder --force || true
+  # Админ admin / admin1234 без UserSeeder (там пароль 123123)
+  php artisan tinker --execute="
+\$role = Spatie\\Permission\\Models\\Role::findOrCreate('admin', 'web');
+\$user = App\\Models\\User::query()->firstOrNew(['login' => 'admin']);
+\$user->email = \$user->email ?: 'admin@example.com';
+\$user->first_name = \$user->first_name ?: 'Admin';
+\$user->last_name = \$user->last_name ?: 'Stand';
+\$user->password = 'admin1234';
+\$user->is_active = true;
+\$user->email_verified_at = \$user->email_verified_at ?: now();
+\$user->save();
+\$user->syncRoles(['admin']);
+echo 'admin_ok';
+" || true
 else
   php artisan migrate --force
 fi
@@ -179,8 +206,55 @@ chown -R www-data:www-data storage bootstrap/cache
 find storage bootstrap/cache -type d -exec chmod 775 {} \;
 find storage bootstrap/cache -type f -exec chmod 664 {} \;
 
-# nginx site
-cat > "${NGINX_SITE}" <<NGINX
+CERT_LIVE="/etc/letsencrypt/live/${HOST}"
+if [[ -d "${CERT_LIVE}" ]]; then
+  cat > "${NGINX_SITE}" <<NGINX
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${HOST};
+    return 301 https://\$host\$request_uri;
+}
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name ${HOST};
+    root ${APP_DIR}/public;
+
+    ssl_certificate ${CERT_LIVE}/fullchain.pem;
+    ssl_certificate_key ${CERT_LIVE}/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    add_header X-Frame-Options "SAMEORIGIN";
+    add_header X-Content-Type-Options "nosniff";
+
+    index index.php;
+    charset utf-8;
+
+    location / {
+        try_files \$uri \$uri/ /index.php?\$query_string;
+    }
+
+    location = /favicon.ico { access_log off; log_not_found off; }
+    location = /robots.txt  { access_log off; log_not_found off; }
+
+    error_page 404 /index.php;
+
+    location ~ \.php\$ {
+        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
+        include fastcgi_params;
+        fastcgi_hide_header X-Powered-By;
+    }
+
+    location ~ /\.(?!well-known).* {
+        deny all;
+    }
+}
+NGINX
+else
+  cat > "${NGINX_SITE}" <<NGINX
 server {
     listen 80;
     listen [::]:80;
@@ -214,22 +288,27 @@ server {
     }
 }
 NGINX
+fi
+
 ln -sfn "${NGINX_SITE}" "/etc/nginx/sites-enabled/${HOST}"
 nginx -t
 systemctl reload nginx
 
 if [[ ! -d "/etc/letsencrypt/live/${HOST}" ]]; then
-  certbot --nginx -d "${HOST}" --non-interactive --agree-tos --register-unsafely-without-email || \
-    certbot --nginx -d "${HOST}" --non-interactive --agree-tos -m admin@casini.ru || true
+  certbot --nginx -d "${HOST}" --non-interactive --agree-tos --register-unsafely-without-email \
+    || certbot --nginx -d "${HOST}" --non-interactive --agree-tos -m admin@casini.ru
+  nginx -t
+  systemctl reload nginx
 fi
 
-# Очередь / cron стенда не подключаем
+curl -fsS -o /dev/null "https://${HOST}/login"
+
 echo "STAND_OK ${HOST} ${COMMIT}"
 REMOTE
 
 echo "==> public/build"
-rsync -az --delete "${ROOT_DIR}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
+rsync -az --delete "${BUILD_WT}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
 
 echo "OK: https://${HOST} (${COMMIT:0:7})"
-echo "Вход стенда: admin / admin1234 (если UserSeeder как на smoke)"
+echo "Вход стенда: admin / admin1234"
 echo "Директ/Метрика: через дверь test.casini.ru (нужен OAUTH_BRIDGE_SECRET на тесте и стенде)"

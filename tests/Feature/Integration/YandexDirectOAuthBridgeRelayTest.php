@@ -19,10 +19,6 @@ class YandexDirectOAuthBridgeRelayTest extends TestCase
             'services.yandex_direct.redirect_uri' => 'https://test.casini.ru/yandex-direct/callback',
             'services.oauth_bridge.secret' => 'test-bridge-secret',
             'services.oauth_bridge.host_pattern' => '/^pr[0-9]+\.test\.casini\.ru$/',
-            'services.oauth_bridge.allowed_callback_paths' => [
-                '/yandex-direct/callback',
-                '/yandex-metrika/callback',
-            ],
         ]);
     }
 
@@ -31,7 +27,7 @@ class YandexDirectOAuthBridgeRelayTest extends TestCase
     {
         $bridge = app(PrStandOAuthBridge::class);
         $state = $bridge->wrapInnerState(
-            'inner-from-stand',
+            'nonce-from-stand',
             'pr22.test.casini.ru',
             '/yandex-direct/callback'
         );
@@ -46,7 +42,9 @@ class YandexDirectOAuthBridgeRelayTest extends TestCase
         $this->assertNotNull($location);
         $this->assertStringStartsWith('https://pr22.test.casini.ru/yandex-direct/callback?', $location);
         $this->assertStringContainsString('code=auth-code-from-yandex', $location);
-        $this->assertStringContainsString('state=inner-from-stand', $location);
+        // На стенд уходит тот же короткий bridge-state, не «сырой» nonce.
+        $this->assertStringContainsString('state=', $location);
+        $this->assertStringNotContainsString('state=nonce-from-stand', $location);
     }
 
     #[Test]
@@ -54,7 +52,6 @@ class YandexDirectOAuthBridgeRelayTest extends TestCase
     {
         $bridge = app(PrStandOAuthBridge::class);
 
-        // Поддельный payload без валидного host не разворачивается → ошибка расшифровки обычного state
         $tampered = $bridge->wrapInnerState(
             'inner',
             'evil.example.com',

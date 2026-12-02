@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Чистая выкладка origin/master на test.casini.ru (/var/www/casini).
 # Базу и .env не трогает. Точечный накат веток сюда запрещён.
+# Сборка фронта - из временного git worktree точного SHA, текущую ветку не переключает.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -8,6 +9,14 @@ STAGING_HOST="${STAGING_HOST:-root@193.107.239.233}"
 APP_DIR="${APP_DIR:-/var/www/casini}"
 BRANCH="${BRANCH:-master}"
 MIN_FREE_MB="${MIN_FREE_MB:-800}"
+BUILD_WT=""
+
+cleanup() {
+  if [[ -n "${BUILD_WT}" && -d "${BUILD_WT}" ]]; then
+    git -C "${ROOT_DIR}" worktree remove --force "${BUILD_WT}" >/dev/null 2>&1 || rm -rf "${BUILD_WT}"
+  fi
+}
+trap cleanup EXIT
 
 echo "==> Проверка свободного места на staging"
 ssh "${STAGING_HOST}" bash -s -- "${MIN_FREE_MB}" <<'REMOTE'
@@ -28,9 +37,13 @@ COMMIT="$(git -C "${ROOT_DIR}" rev-parse "origin/${BRANCH}")"
 SHORT="$(git -C "${ROOT_DIR}" rev-parse --short "${COMMIT}")"
 echo "commit=${COMMIT} short=${SHORT}"
 
-echo "==> Сборка фронта локально"
+BUILD_WT="$(mktemp -d "${TMPDIR:-/tmp}/casini-test-build.XXXXXX")"
+echo "==> Worktree сборки: ${BUILD_WT} @ ${SHORT}"
+git -C "${ROOT_DIR}" worktree add --detach "${BUILD_WT}" "${COMMIT}"
+
+echo "==> Сборка фронта из worktree SHA"
 (
-  cd "${ROOT_DIR}"
+  cd "${BUILD_WT}"
   npm ci
   npm run build
 )
@@ -42,9 +55,7 @@ APP_DIR="$1"
 BRANCH="$2"
 COMMIT="$3"
 cd "${APP_DIR}"
-# На staging часто fetch только master (+shallow) — тянем нужную ветку явно
 git fetch origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" "${COMMIT}"
-# Сохраняем .env и storage; чистим tracked + untracked код
 git reset --hard "${COMMIT}"
 git clean -fd \
   -e .env \
@@ -59,7 +70,7 @@ sudo -u www-data php artisan migrate --force
 REMOTE
 
 echo "==> Выкладка public/build"
-rsync -az --delete "${ROOT_DIR}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
+rsync -az --delete "${BUILD_WT}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
 
 echo "==> Запись версии и права"
 ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${COMMIT}" <<'REMOTE'
@@ -70,17 +81,38 @@ cd "${APP_DIR}"
 mkdir -p storage/app
 printf '%s\n' "${COMMIT}" > storage/app/deploy-commit.txt
 bash scripts/staging-fix-permissions.sh --clear || {
-  # скрипт может отсутствовать до sync; делаем минимум
   chown -R www-data:www-data storage bootstrap/cache
   sudo -u www-data php artisan optimize:clear || true
 }
 REMOTE
 
-# Локальный fix-permissions тоже есть в репо - на сервере после reset он уже из master
 scp -q "${ROOT_DIR}/scripts/staging-fix-permissions.sh" "${STAGING_HOST}:${APP_DIR}/scripts/" || true
 ssh "${STAGING_HOST}" "cd ${APP_DIR} && bash scripts/staging-fix-permissions.sh --clear"
 
 echo "==> Smoke"
 ssh "${STAGING_HOST}" "cd ${APP_DIR} && bash scripts/staging-smoke.sh"
 
-echo "OK: https://test.casini.ru на ${SHORT}"
+echo "==> Проверенный артефакт фронта (после smoke)"
+ARTIFACT_DIR="${BUILD_WT}/.deploy-artifact"
+mkdir -p "${ARTIFACT_DIR}"
+tar -C "${BUILD_WT}/public/build" -czf "${ARTIFACT_DIR}/build.tar.gz" .
+CHECKSUM="$(shasum -a 256 "${ARTIFACT_DIR}/build.tar.gz" | awk '{print $1}')"
+cat > "${ARTIFACT_DIR}/deploy-verified.json" <<JSON
+{
+  "commit": "${COMMIT}",
+  "build_sha256": "${CHECKSUM}",
+  "verified_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+}
+JSON
+
+ssh "${STAGING_HOST}" "mkdir -p ${APP_DIR}/storage/app/deploy-artifacts"
+# Не перезаписываем уже сохранённый архив этого SHA
+if ssh "${STAGING_HOST}" "test -f ${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"; then
+  echo "artifact for ${SHORT} already kept"
+else
+  scp -q "${ARTIFACT_DIR}/build.tar.gz" "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"
+fi
+scp -q "${ARTIFACT_DIR}/deploy-verified.json" "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-verified.json"
+ssh "${STAGING_HOST}" "chown -R www-data:www-data ${APP_DIR}/storage/app/deploy-verified.json ${APP_DIR}/storage/app/deploy-artifacts"
+
+echo "OK: https://test.casini.ru на ${SHORT} (verified ${CHECKSUM:0:12}…)"

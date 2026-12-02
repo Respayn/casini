@@ -24,10 +24,24 @@ class YandexMetrikaOAuthCallbackTest extends TestCase
         $this->seed(IntegrationSeeder::class);
 
         config([
+            'app.key' => 'base64:'.base64_encode(str_repeat('a', 32)),
             'services.yandex_metrika.client_id' => 'test-metrika-client-id',
             'services.yandex_metrika.client_secret' => 'test-metrika-client-secret',
             'services.yandex_metrika.redirect_uri' => 'https://example.test/yandex-metrika/callback',
         ]);
+    }
+
+    private function issueState(User $user, array $query): string
+    {
+        $response = $this->actingAs($user)->get(route('yandex-metrika.auth', $query));
+        $response->assertRedirect();
+        $location = $response->headers->get('Location');
+        $this->assertNotNull($location);
+        parse_str(parse_url($location, PHP_URL_QUERY) ?: '', $params);
+        $this->assertNotEmpty($params['state'] ?? null);
+        $this->assertLessThan(1024, strlen((string) $params['state']));
+
+        return (string) $params['state'];
     }
 
     #[Test]
@@ -56,11 +70,11 @@ class YandexMetrikaOAuthCallbackTest extends TestCase
                 ]);
         });
 
-        $state = base64_encode(Crypt::encryptString(json_encode([
+        $state = $this->issueState($user, [
             'project_id' => 1,
             'cache_data_id' => 'lw-metrika-test',
-            'popup' => true,
-        ])));
+            'popup' => 1,
+        ]);
 
         $response = $this->actingAs($user)->get(route('yandex-metrika.callback', [
             'code' => 'auth-code',
@@ -93,11 +107,11 @@ class YandexMetrikaOAuthCallbackTest extends TestCase
                 ->andThrow(new \RuntimeException('Failed to get access token: invalid_grant'));
         });
 
-        $state = base64_encode(Crypt::encryptString(json_encode([
+        $state = $this->issueState($user, [
             'project_id' => 1,
             'cache_data_id' => 'lw-metrika-test',
-            'popup' => true,
-        ])));
+            'popup' => 1,
+        ]);
 
         $response = $this->actingAs($user)->get(route('yandex-metrika.callback', [
             'code' => 'expired-code',
@@ -133,11 +147,11 @@ class YandexMetrikaOAuthCallbackTest extends TestCase
                 ]);
         });
 
-        $state = base64_encode(Crypt::encryptString(json_encode([
+        $state = $this->issueState($user, [
             'project_id' => 42,
             'cache_data_id' => 'lw-metrika-test',
-            'popup' => false,
-        ])));
+            'popup' => 0,
+        ]);
 
         $response = $this->actingAs($user)->get(route('yandex-metrika.callback', [
             'code' => 'auth-code',
@@ -185,11 +199,11 @@ class YandexMetrikaOAuthCallbackTest extends TestCase
                 ]);
         });
 
-        $state = base64_encode(Crypt::encryptString(json_encode([
+        $state = $this->issueState($user, [
             'project_id' => 1,
             'cache_data_id' => 'lw-metrika-storage-test',
-            'popup' => true,
-        ])));
+            'popup' => 1,
+        ]);
 
         $response = $this->actingAs($user)->get(route('yandex-metrika.callback', [
             'code' => 'auth-code',
