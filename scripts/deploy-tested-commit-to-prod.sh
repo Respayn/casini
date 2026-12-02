@@ -6,6 +6,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=lib/compat-db-guard.sh
+source "${ROOT_DIR}/scripts/lib/compat-db-guard.sh"
 STAGING_HOST="${STAGING_HOST:-root@193.107.239.233}"
 PROD_HOST="${PROD_HOST:-root@91.226.83.185}"
 STAGING_APP_DIR="${STAGING_APP_DIR:-/var/www/casini}"
@@ -128,8 +130,10 @@ rsync -az --delete \
 
 ssh "${PROD_HOST}" "mkdir -p ${RELEASE_DIR}/public/build"
 rsync -az "${LOCAL_ARTIFACT}/build.tar.gz" "${PROD_HOST}:${RELEASE_DIR}/build.tar.gz"
-ssh "${PROD_HOST}" bash -s -- "${RELEASE_DIR}" "${PROD_APP_DIR}" "${PROD_RELEASES_DIR}" "${PROD_SHARED_DIR}" "${COMMIT}" "${PROD_WEB_USER}" "${PROD_PHP}" "${PROD_PHP_INI}" "${ALLOW_DESTRUCTIVE_MIGRATIONS:-0}" "${PROD_COMPAT_DB_HOST}" "${PROD_COMPAT_DB_PORT}" "${PROD_COMPAT_DB_DATABASE}" "${PROD_COMPAT_DB_USERNAME}" "${PROD_COMPAT_DB_PASSWORD}" <<'REMOTE'
-set -euo pipefail
+{
+  echo "set -euo pipefail"
+  declare -f verify_isolated_compat_db
+  cat <<'REMOTE'
 RELEASE_DIR="$1"
 WWW_DIR="$2"
 RELEASES_DIR="$3"
@@ -253,51 +257,6 @@ PY
     COMPAT_USER="compat_${COMPAT_ID:0:16}"
     COMPAT_PASS="$(openssl rand -hex 16)"
   fi
-
-  verify_isolated_compat_db() {
-    if [[ "${COMPAT_DB}" == "${PROD_DB_NAME}" || "${COMPAT_USER}" == "${PROD_DB_USER}" ]]; then
-      echo "ERROR: БД или пользователь совместимости совпадают с рабочими (${COMPAT_DB} / ${COMPAT_USER})" >&2
-      return 1
-    fi
-    if [[ "${COMPAT_CREATED_EPHEMERAL}" != "1" ]]; then
-      local grants
-      grants="$(MYSQL_PWD="${COMPAT_PASS}" mysql -N -h "${COMPAT_HOST}" -P "${COMPAT_PORT}" -u "${COMPAT_USER}" -e "SHOW GRANTS FOR CURRENT_USER();" 2>/dev/null || true)"
-      if [[ -z "${grants}" ]]; then
-        echo "ERROR: не удалось проверить права пользователя ${COMPAT_USER}" >&2
-        return 1
-      fi
-      if ! python3 - "${COMPAT_DB}" "${PROD_DB_NAME}" "${grants}" <<'PY'
-import re
-import sys
-
-compat_db, prod_db, grants = sys.argv[1], sys.argv[2], sys.argv[3]
-lines = [line.strip() for line in grants.splitlines() if line.strip()]
-has_compat_grant = False
-for line in lines:
-    upper = line.upper()
-    if not upper.startswith("GRANT "):
-        continue
-    if " ON *.*" in upper and not upper.startswith("GRANT USAGE ON *.*"):
-        sys.exit(1)
-    m = re.search(r"\bON\s+`?([^`.\s]+)`?\.", line, re.IGNORECASE)
-    if m:
-        db = m.group(1)
-        if db == "*":
-            if not upper.startswith("GRANT USAGE ON *.*"):
-                sys.exit(1)
-        elif db == prod_db:
-            sys.exit(1)
-        elif db == compat_db:
-            has_compat_grant = True
-if not has_compat_grant:
-    sys.exit(1)
-PY
-      then
-        echo "ERROR: учётная запись ${COMPAT_USER} имеет лишние права или не привязана к ${COMPAT_DB}" >&2
-        return 1
-      fi
-    fi
-  }
 
   verify_isolated_compat_db
 
@@ -446,6 +405,7 @@ mv -Tf "${WWW_DIR}.next" "${WWW_DIR}"
 
 sudo -u "${WEB_USER}" "${PHP[@]}" artisan optimize:clear || true
 REMOTE
+} | ssh "${PROD_HOST}" bash -s -- "${RELEASE_DIR}" "${PROD_APP_DIR}" "${PROD_RELEASES_DIR}" "${PROD_SHARED_DIR}" "${COMMIT}" "${PROD_WEB_USER}" "${PROD_PHP}" "${PROD_PHP_INI}" "${ALLOW_DESTRUCTIVE_MIGRATIONS:-0}" "${PROD_COMPAT_DB_HOST}" "${PROD_COMPAT_DB_PORT}" "${PROD_COMPAT_DB_DATABASE}" "${PROD_COMPAT_DB_USERNAME}" "${PROD_COMPAT_DB_PASSWORD}"
 fi
 
 rollback_prod_release() {

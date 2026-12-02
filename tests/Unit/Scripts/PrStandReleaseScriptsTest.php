@@ -343,8 +343,8 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('deploy-prev-commit.txt', $script);
         $this->assertStringContainsString('RESUME_SMOKE_ONLY', $script);
         $this->assertStringContainsString('PROD_COMPAT_DB_DATABASE', $script);
+        $this->assertStringContainsString('compat-db-guard.sh', $script);
         $this->assertStringContainsString('verify_isolated_compat_db', $script);
-        $this->assertStringContainsString('SHOW GRANTS FOR CURRENT_USER()', $script);
         $this->assertStringContainsString('trap cleanup_compat_env EXIT', $script);
         $verifyPos = strpos($script, 'verify_isolated_compat_db');
         $trapPos = strpos($script, 'trap cleanup_compat_env EXIT');
@@ -404,68 +404,58 @@ BASH;
     #[Test]
     public function test_compat_db_guard_rejects_prod_db_or_excessive_grants_without_dropping_tables(): void
     {
+        $guardLib = base_path('scripts/lib/compat-db-guard.sh');
+        $this->assertFileExists($guardLib);
+
         $root = sys_get_temp_dir().'/casini-compat-guard-'.uniqid('', true);
         mkdir($root, 0777, true);
         $droppedMarker = $root.'/dropped.flag';
 
-        $guardFn = <<<'PY'
-import re, sys
-compat_db, prod_db, grants = sys.argv[1], sys.argv[2], sys.argv[3]
-lines = [line.strip() for line in grants.splitlines() if line.strip()]
-has_compat_grant = False
-for line in lines:
-    upper = line.upper()
-    if not upper.startswith("GRANT "):
-        continue
-    if " ON *.*" in upper and not upper.startswith("GRANT USAGE ON *.*"):
-        sys.exit(1)
-    m = re.search(r"\bON\s+`?([^`.\s]+)`?\.", line, re.IGNORECASE)
-    if m:
-        db = m.group(1)
-        if db == "*":
-            if not upper.startswith("GRANT USAGE ON *.*"):
-                sys.exit(1)
-        elif db == prod_db:
-            sys.exit(1)
-        elif db == compat_db:
-            has_compat_grant = True
-if not has_compat_grant:
-    sys.exit(1)
-PY;
-        $pyFile = $root.'/guard.py';
-        file_put_contents($pyFile, $guardFn);
+        $runGuard = function (string $compatDb, string $grants, string $role = 'NONE') use ($guardLib, $droppedMarker): int {
+            $bash = 'set -euo pipefail; '.
+                'source '.escapeshellarg($guardLib).'; '.
+                'COMPAT_DB='.escapeshellarg($compatDb).'; '.
+                'PROD_DB_NAME="casini_prod"; '.
+                'COMPAT_USER="compat_u"; '.
+                'PROD_DB_USER="prod_u"; '.
+                'COMPAT_CREATED_EPHEMERAL=0; '.
+                'mysql() { '.
+                '  if [[ "$*" == *"SHOW GRANTS"* ]]; then printf "%s\n" '.escapeshellarg($grants).'; return 0; fi; '.
+                '  if [[ "$*" == *"CURRENT_ROLE"* ]]; then printf "%s\n" '.escapeshellarg($role).'; return 0; fi; '.
+                '  return 1; '.
+                '}; '.
+                'cleanup_compat_env() { touch '.escapeshellarg($droppedMarker).'; }; '.
+                'verify_isolated_compat_db; '.
+                'trap cleanup_compat_env EXIT';
+            $out = [];
+            $code = 0;
+            exec('bash -c '.escapeshellarg($bash).' 2>/dev/null', $out, $code);
 
-        // 1. Отказ при глобальных правах *.* без вызова очистки.
-        $bashExcessive = <<<BASH
-set -euo pipefail
-DROPPED="{$droppedMarker}"
-COMPAT_DB="casini_compat"
-PROD_DB_NAME="casini_prod"
-COMPAT_USER="compat_u"
-PROD_DB_USER="prod_u"
-GRANTS="GRANT USAGE ON *.* TO 'compat_u'@'localhost'
-GRANT ALL PRIVILEGES ON *.* TO 'compat_u'@'localhost'"
-cleanup() { touch "\${DROPPED}"; }
-if [[ "\${COMPAT_DB}" == "\${PROD_DB_NAME}" || "\${COMPAT_USER}" == "\${PROD_DB_USER}" ]]; then
-  exit 1
-fi
-if ! python3 "{$pyFile}" "\${COMPAT_DB}" "\${PROD_DB_NAME}" "\${GRANTS}"; then
-  exit 1
-fi
-trap cleanup EXIT
-BASH;
-        $out = [];
-        $code = 0;
-        exec('bash -c '.escapeshellarg($bashExcessive), $out, $code);
-        $this->assertNotSame(0, $code);
+            return $code;
+        };
+
+        // 1. Произвольная посторонняя схема (даже с прямым грантом на неё) — отказ до trap/очистки.
+        $this->assertNotSame(0, $runGuard('other_prod_db', "GRANT USAGE ON *.* TO 'compat_u'@'localhost'\nGRANT ALL PRIVILEGES ON `other_prod_db`.* TO 'compat_u'@'localhost'"));
         $this->assertFileDoesNotExist($droppedMarker);
 
-        // 2. Разрешается только при правах строго на compat_db.
-        $goodGrants = "GRANT USAGE ON *.* TO 'compat_u'@'localhost'\nGRANT ALL PRIVILEGES ON `casini_compat`.* TO 'compat_u'@'localhost'";
-        $out2 = [];
-        $code2 = 0;
-        exec('python3 '.escapeshellarg($pyFile).' casini_compat casini_prod '.escapeshellarg($goodGrants), $out2, $code2);
-        $this->assertSame(0, $code2);
+        // 2. Права на другую схему в SHOW GRANTS — отказ до trap/очистки.
+        $this->assertNotSame(0, $runGuard('casini_compat', "GRANT USAGE ON *.* TO 'compat_u'@'localhost'\nGRANT ALL PRIVILEGES ON `casini_compat`.* TO 'compat_u'@'localhost'\nGRANT SELECT ON `other_db`.* TO 'compat_u'@'localhost'"));
+        $this->assertFileDoesNotExist($droppedMarker);
+
+        // 3. Назначение роли в SHOW GRANTS или активная CURRENT_ROLE() — отказ до trap/очистки.
+        $this->assertNotSame(0, $runGuard('casini_compat', "GRANT USAGE ON *.* TO 'compat_u'@'localhost'\nGRANT `dba_role` TO 'compat_u'@'localhost'\nGRANT ALL PRIVILEGES ON `casini_compat`.* TO 'compat_u'@'localhost'"));
+        $this->assertFileDoesNotExist($droppedMarker);
+
+        $this->assertNotSame(0, $runGuard('casini_compat', "GRANT USAGE ON *.* TO 'compat_u'@'localhost'\nGRANT ALL PRIVILEGES ON `casini_compat`.* TO 'compat_u'@'localhost'", 'dba_role'));
+        $this->assertFileDoesNotExist($droppedMarker);
+
+        // 4. Глобальные права *.* — отказ до trap/очистки.
+        $this->assertNotSame(0, $runGuard('casini_compat', "GRANT ALL PRIVILEGES ON *.* TO 'compat_u'@'localhost'"));
+        $this->assertFileDoesNotExist($droppedMarker);
+
+        // 5. Выделенная casini_compat без ролей и без прав на другие схемы — успех.
+        @unlink($droppedMarker);
+        $this->assertSame(0, $runGuard('casini_compat', "GRANT USAGE ON *.* TO 'compat_u'@'localhost'\nGRANT ALL PRIVILEGES ON `casini_compat`.* TO 'compat_u'@'localhost'"));
     }
 
     #[Test]
