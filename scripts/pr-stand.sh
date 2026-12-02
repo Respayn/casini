@@ -90,6 +90,8 @@ BUILD_WT="$(mktemp -d "${TMPDIR:-/tmp}/casini-pr-build.XXXXXX")"
 git -C "${ROOT_DIR}" worktree add --detach "${BUILD_WT}" "${COMMIT}"
 (
   cd "${BUILD_WT}"
+  # Livewire подключается из vendor/…/livewire.esm; без composer сборка Vite падает.
+  COMPOSER_ALLOW_SUPERUSER=1 composer install --no-interaction --prefer-dist --no-progress
   npm ci
   npm run build
 )
