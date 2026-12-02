@@ -191,12 +191,76 @@ if [[ -L "${WWW_DIR}" ]]; then
   PREV_RELEASE="$(readlink -f "${WWW_DIR}")"
 fi
 if [[ -n "${PREV_RELEASE}" && -f "${PREV_RELEASE}/artisan" && -f "${PREV_RELEASE}/vendor/autoload.php" ]]; then
-  COMPAT_DB="$(mktemp "${TMPDIR:-/tmp}/casini-mig-compat.XXXXXX.sqlite")"
-  cleanup_compat_db() { rm -f "${COMPAT_DB}"; }
-  trap cleanup_compat_db RETURN
-  DB_CONNECTION=sqlite DB_DATABASE="${COMPAT_DB}" "${PHP[@]}" "${PREV_RELEASE}/artisan" migrate --force >/dev/null
-  DB_CONNECTION=sqlite DB_DATABASE="${COMPAT_DB}" "${PHP[@]}" "${RELEASE_DIR}/artisan" migrate --force >/dev/null
-  if ! DB_CONNECTION=sqlite DB_DATABASE="${COMPAT_DB}" "${PHP[@]}" -r '
+  COMPAT_ID="$(date +%s)_$$"
+  COMPAT_DB="casini_compat_${COMPAT_ID}"
+  COMPAT_USER="compat_${COMPAT_ID:0:16}"
+  COMPAT_PASS="$(openssl rand -hex 16)"
+  COMPAT_DUMP="$(mktemp "${TMPDIR:-/tmp}/casini-compat-schema.XXXXXX.sql")"
+  COMPAT_CFG="$(mktemp "${TMPDIR:-/tmp}/casini-compat-config.XXXXXX.php")"
+  COMPAT_ROUTES="$(mktemp "${TMPDIR:-/tmp}/casini-compat-routes.XXXXXX.php")"
+  COMPAT_EVENTS="$(mktemp "${TMPDIR:-/tmp}/casini-compat-events.XXXXXX.php")"
+  rm -f "${COMPAT_CFG}" "${COMPAT_ROUTES}" "${COMPAT_EVENTS}"
+
+  read -r PROD_DB_HOST PROD_DB_PORT PROD_DB_NAME PROD_DB_USER PROD_DB_PASS < <(python3 - "${SHARED_DIR}/.env" <<'PY'
+from pathlib import Path
+from urllib.parse import urlparse
+import sys
+
+env = {}
+for line in Path(sys.argv[1]).read_text().splitlines():
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    k, _, v = line.partition("=")
+    env[k.strip()] = v.strip().strip('"').strip("'")
+
+host = env.get("DB_HOST", "127.0.0.1")
+port = env.get("DB_PORT", "3306")
+name = env.get("DB_DATABASE", "")
+user = env.get("DB_USERNAME", "")
+pwd = env.get("DB_PASSWORD", "")
+if env.get("DB_URL"):
+    u = urlparse(env["DB_URL"])
+    host = u.hostname or host
+    port = str(u.port or port)
+    name = u.path.lstrip("/") or name
+    user = u.username or user
+    pwd = u.password or pwd
+print(host, port, name, user, pwd)
+PY
+)
+
+  cleanup_compat_env() {
+    rm -f "${COMPAT_DUMP}" "${COMPAT_CFG}" "${COMPAT_ROUTES}" "${COMPAT_EVENTS}"
+    MYSQL_PWD="${PROD_DB_PASS}" mysql -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${PROD_DB_USER}" \
+      -e "DROP DATABASE IF EXISTS \`${COMPAT_DB}\`; DROP USER IF EXISTS '${COMPAT_USER}'@'localhost'; DROP USER IF EXISTS '${COMPAT_USER}'@'%';" >/dev/null 2>&1 || true
+  }
+  trap cleanup_compat_env RETURN
+
+  MYSQL_PWD="${PROD_DB_PASS}" mysqldump -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${PROD_DB_USER}" \
+    --no-data --single-transaction "${PROD_DB_NAME}" > "${COMPAT_DUMP}"
+  MYSQL_PWD="${PROD_DB_PASS}" mysqldump -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${PROD_DB_USER}" \
+    --single-transaction "${PROD_DB_NAME}" migrations >> "${COMPAT_DUMP}"
+
+  MYSQL_PWD="${PROD_DB_PASS}" mysql -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${PROD_DB_USER}" \
+    -e "CREATE DATABASE \`${COMPAT_DB}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER '${COMPAT_USER}'@'localhost' IDENTIFIED BY '${COMPAT_PASS}'; CREATE USER '${COMPAT_USER}'@'%' IDENTIFIED BY '${COMPAT_PASS}'; GRANT ALL PRIVILEGES ON \`${COMPAT_DB}\`.* TO '${COMPAT_USER}'@'localhost'; GRANT ALL PRIVILEGES ON \`${COMPAT_DB}\`.* TO '${COMPAT_USER}'@'%'; FLUSH PRIVILEGES;"
+  MYSQL_PWD="${COMPAT_PASS}" mysql -h "${PROD_DB_HOST}" -P "${PROD_DB_PORT}" -u "${COMPAT_USER}" "${COMPAT_DB}" < "${COMPAT_DUMP}"
+
+  COMPAT_ENV=(
+    env
+    DB_URL=""
+    DB_CONNECTION=mysql
+    DB_HOST="${PROD_DB_HOST}"
+    DB_PORT="${PROD_DB_PORT}"
+    DB_DATABASE="${COMPAT_DB}"
+    DB_USERNAME="${COMPAT_USER}"
+    DB_PASSWORD="${COMPAT_PASS}"
+    APP_CONFIG_CACHE="${COMPAT_CFG}"
+    APP_ROUTES_CACHE="${COMPAT_ROUTES}"
+    APP_EVENTS_CACHE="${COMPAT_EVENTS}"
+  )
+
+  "${COMPAT_ENV[@]}" "${PHP[@]}" "${RELEASE_DIR}/artisan" migrate --force >/dev/null
+  if ! "${COMPAT_ENV[@]}" "${PHP[@]}" -r '
     require $argv[1]."/vendor/autoload.php";
     $app = require $argv[1]."/bootstrap/app.php";
     $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
@@ -208,11 +272,12 @@ if [[ -n "${PREV_RELEASE}" && -f "${PREV_RELEASE}/artisan" && -f "${PREV_RELEASE
     $res = $kernel->handle(Illuminate\Http\Request::create("/login", "GET"));
     if ($res->getStatusCode() >= 500) { exit(1); }
   ' "${PREV_RELEASE}"; then
-    rm -f "${COMPAT_DB}"
+    cleanup_compat_env
+    trap - RETURN
     echo "ERROR: предыдущий релиз ${PREV_RELEASE} несовместим с мигрированной схемой БД (боевая БД не изменена)" >&2
     exit 1
   fi
-  rm -f "${COMPAT_DB}"
+  cleanup_compat_env
   trap - RETURN
 fi
 
