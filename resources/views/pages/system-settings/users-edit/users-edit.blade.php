@@ -40,21 +40,23 @@
         </div>
     </x-panel.scroll-panel>
 
-    <template x-if="hasPendingChanges">
-        <div class="flex max-w-[950px] justify-between">
-            <x-button.button
-                type="button"
-                variant="primary"
-                wire:click="save"
-                loading="save"
-                :disabled="! $this->isSaveReady"
-                label="Сохранить изменения"
-            />
-            <x-button.button
-                type="button"
-                x-on:click="$wire.cancelChanges()"
-                label="Отменить"
-            />
-        </div>
-    </template>
+    <div
+        x-show="hasPendingChanges"
+        x-cloak
+        class="flex max-w-[950px] justify-between"
+    >
+        <x-button.button
+            type="button"
+            variant="primary"
+            wire:click="save"
+            loading="save"
+            :disabled="! $this->isSaveReady"
+            label="Сохранить изменения"
+        />
+        <x-button.button
+            type="button"
+            x-on:click="$wire.cancelChanges()"
+            label="Отменить"
+        />
+    </div>
 </div>

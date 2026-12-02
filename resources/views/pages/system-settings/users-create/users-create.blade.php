@@ -22,22 +22,24 @@
         </div>
     </x-panel.scroll-panel>
 
-    <template x-if="hasPendingChanges">
-        <div class="flex max-w-[950px] justify-between">
-            <x-button.button
-                type="button"
-                variant="primary"
-                icon="icons.send"
-                wire:click="save"
-                loading="save"
-                :disabled="! $this->isSaveReady"
-                label="Создать и отправить инструкции на email"
-            />
-            <x-button.button
-                type="button"
-                x-on:click="$wire.cancelChanges()"
-                label="Отменить"
-            />
-        </div>
-    </template>
+    <div
+        x-show="hasPendingChanges"
+        x-cloak
+        class="flex max-w-[950px] justify-between"
+    >
+        <x-button.button
+            type="button"
+            variant="primary"
+            icon="icons.send"
+            wire:click="save"
+            loading="save"
+            :disabled="! $this->isSaveReady"
+            label="Создать и отправить инструкции на email"
+        />
+        <x-button.button
+            type="button"
+            x-on:click="$wire.cancelChanges()"
+            label="Отменить"
+        />
+    </div>
 </div>

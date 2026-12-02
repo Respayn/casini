@@ -254,4 +254,23 @@ class UserRoleUpdateTest extends TestCase
             ->call('save')
             ->assertForbidden();
     }
+
+    public function test_editing_email_keeps_save_actions_in_dom_and_saves_email(): void
+    {
+        $newEmail = 'updated_'.uniqid().'@example.com';
+
+        $component = Livewire::test('pages::system-settings.users-edit', ['user' => $this->target])
+            ->assertSee('x-show="hasPendingChanges"', false)
+            ->assertDontSee('<template x-if="hasPendingChanges">', false)
+            ->set('form.email', $newEmail);
+
+        $this->assertTrue($component->get('isSaveReady'));
+
+        $component
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->target->refresh();
+        $this->assertSame($newEmail, $this->target->email);
+    }
 }
