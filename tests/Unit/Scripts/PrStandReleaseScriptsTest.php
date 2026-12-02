@@ -37,8 +37,23 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('DB_NAME_GRANT', $script);
         $this->assertStringContainsString('acme-challenge', $script);
         $this->assertStringContainsString('Hash::check', $script);
+        $this->assertStringContainsString('refs/pull/', $script);
+        $this->assertStringContainsString('headRefOid', $script);
+        $this->assertStringContainsString('LOCK_DIR', $script);
+        $this->assertStringContainsString('mktemp -d', $script);
+        $this->assertStringContainsString('required_oauth_keys', $script);
+        $this->assertStringContainsString('127.0.0.1', $script);
+        $this->assertStringContainsString('SELECT 1', $script);
+        $this->assertStringContainsString('0o600', $script);
+        $this->assertStringContainsString('os.replace', $script);
+        $this->assertStringContainsString('openssl passwd -6 -stdin', $script);
+        $this->assertStringContainsString('STAND_ADMIN_PASS_FILE', $script);
+        $this->assertStringContainsString('php artisan optimize:clear', $script);
+        $this->assertStringContainsString('DOWN_ERR', $script);
+        $this->assertStringContainsString('rsync -rlDt --delete', $script);
         $this->assertStringNotContainsString('git clone', $script);
         $this->assertStringNotContainsString('/tmp/casini-pr-key.txt', $script);
+        $this->assertStringNotContainsString('import crypt', $script);
 
         // Запрещаем совмещение pipe и heredoc на одной строке (вытеснение stdin).
         $this->assertDoesNotMatchRegularExpression('/\|[^\n]*<<[\'"]?[A-Za-z_]/', $script);
@@ -46,16 +61,19 @@ class PrStandReleaseScriptsTest extends TestCase
         // Раздельная доставка кода, public/build и JSON окружения с проверкой результата.
         $this->assertStringContainsString('REMOTE_SRC_TAR', $script);
         $this->assertStringContainsString('REMOTE_BUILD_TAR', $script);
-        $this->assertStringContainsString('ENV_JSON_FILE', $script);
+        $this->assertStringContainsString('REMOTE_ENV_JSON', $script);
         $this->assertStringContainsString('artisan" || ! -f "${APP_DIR}/composer.json"', $script);
         $this->assertStringContainsString('.env стенда не создан', $script);
         $this->assertStringContainsString('manifest.json', $script);
 
-        $buildPos = strpos($script, 'REMOTE_BUILD_TAR');
+        $buildPos = strpos($script, 'manifest.json');
+        $commitFilePos = strpos($script, 'storage/app/deploy-commit.txt');
         $loginPos = strpos($script, 'https://${HOST}/login');
         $this->assertNotFalse($buildPos);
+        $this->assertNotFalse($commitFilePos);
         $this->assertNotFalse($loginPos);
-        $this->assertLessThan($loginPos, $buildPos, 'public/build must be delivered before login check');
+        $this->assertLessThan($commitFilePos, $buildPos, 'public/build must be unpacked before writing deploy-commit.txt');
+        $this->assertLessThan($loginPos, $commitFilePos, 'deploy-commit.txt must be written before login check');
     }
 
     #[Test]
@@ -191,6 +209,37 @@ PY;
         $this->assertStringContainsString('YANDEX_SMARTCAPTCHA_ENABLED=true', $text);
         $this->assertStringContainsString('CALLIBRI_API_URL=https://api.callibri.ru/', $text);
         $this->assertStringContainsString('YANDEX_DIRECT_REDIRECT_URI=https://test.casini.ru/yandex-direct/callback', $text);
+    }
+
+    #[Test]
+    public function test_atomic_env_write_sets_0600_and_rsync_preserves_0750_dir(): void
+    {
+        $root = sys_get_temp_dir().'/casini-pr-perms-'.uniqid('', true);
+        $src = $root.'/src';
+        $appDir = $root.'/app';
+        mkdir($src, 0755, true);
+        mkdir($appDir, 0750, true);
+        file_put_contents($src.'/artisan', "#!/usr/bin/env php\n");
+
+        $out = [];
+        $code = 0;
+        $bash = "set -euo pipefail; rsync -rlDt --delete '{$src}/' '{$appDir}/'; chmod 750 '{$appDir}'";
+        exec('bash -c '.escapeshellarg($bash).' 2>&1', $out, $code);
+        $this->assertSame(0, $code, implode("\n", $out));
+        $this->assertSame('0750', substr(sprintf('%o', fileperms($appDir)), -4));
+
+        $envFile = $appDir.'/.env';
+        $py = <<<PY
+import os
+tmp_env = "{$envFile}.tmp." + str(os.getpid())
+fd = os.open(tmp_env, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    fh.write("APP_KEY=base64:secret\\n")
+os.replace(tmp_env, "{$envFile}")
+PY;
+        exec('python3 -c '.escapeshellarg($py).' 2>&1', $out, $code);
+        $this->assertSame(0, $code, implode("\n", $out));
+        $this->assertSame('0600', substr(sprintf('%o', fileperms($envFile)), -4));
     }
 
     #[Test]

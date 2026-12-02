@@ -39,7 +39,9 @@ class YandexMetrikaAuthController extends Controller
             }
 
             return redirect()
-                ->route('system-settings.clients-and-projects.projects.manage')
+                ->route('system-settings.clients-and-projects.projects.manage', [
+                    'projectId' => $request->input('project_id'),
+                ])
                 ->with('error', $message);
         }
 
@@ -126,7 +128,9 @@ class YandexMetrikaAuthController extends Controller
             }
 
             return redirect()
-                ->route('system-settings.clients-and-projects.projects.manage')
+                ->route('system-settings.clients-and-projects.projects.manage', [
+                    'projectId' => $stateData['project_id'] ?? null,
+                ])
                 ->with('error', $message);
         }
 
@@ -146,7 +150,9 @@ class YandexMetrikaAuthController extends Controller
             }
 
             return redirect()
-                ->route('system-settings.clients-and-projects.projects.manage')
+                ->route('system-settings.clients-and-projects.projects.manage', [
+                    'projectId' => $stateData['project_id'] ?? null,
+                ])
                 ->with('error', $message);
         }
 

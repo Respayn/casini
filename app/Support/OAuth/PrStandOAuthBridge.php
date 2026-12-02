@@ -115,10 +115,10 @@ final class PrStandOAuthBridge
             return null;
         }
 
-        $payloadEncoded = (string) ($decoded['payload'] ?? '');
-        $sig = (string) ($decoded['sig'] ?? '');
+        $payloadEncoded = $decoded['payload'] ?? null;
+        $sig = $decoded['sig'] ?? null;
 
-        if ($payloadEncoded === '' || $sig === '' || ! hash_equals($this->sign($payloadEncoded), $sig)) {
+        if (! is_string($payloadEncoded) || ! is_string($sig) || $payloadEncoded === '' || $sig === '' || ! hash_equals($this->sign($payloadEncoded), $sig)) {
             return null;
         }
 
@@ -132,14 +132,22 @@ final class PrStandOAuthBridge
             return null;
         }
 
-        $exp = (int) ($payload['exp'] ?? 0);
-        if ($exp < time()) {
+        $exp = $payload['exp'] ?? null;
+        if (! is_int($exp) || $exp < time()) {
             return null;
         }
 
-        $returnHost = strtolower((string) ($payload['h'] ?? $payload['return_host'] ?? ''));
-        $provider = (string) ($payload['p'] ?? $payload['provider'] ?? '');
-        $nonce = (string) ($payload['n'] ?? $payload['nonce'] ?? '');
+        $rawReturnHost = $payload['h'] ?? $payload['return_host'] ?? null;
+        $rawProvider = $payload['p'] ?? $payload['provider'] ?? null;
+        $rawNonce = $payload['n'] ?? $payload['nonce'] ?? null;
+
+        if (! is_string($rawReturnHost) || ! is_string($rawProvider) || ! is_string($rawNonce)) {
+            return null;
+        }
+
+        $returnHost = strtolower($rawReturnHost);
+        $provider = $rawProvider;
+        $nonce = $rawNonce;
 
         if ($nonce === '' || ! $this->isAllowedReturnHost($returnHost) || ! isset(self::PROVIDER_CALLBACKS[$provider])) {
             return null;
@@ -167,7 +175,7 @@ final class PrStandOAuthBridge
 
         $currentHost = strtolower($request->getHost());
 
-        return $currentHost !== $envelope['return_host'];
+        return $currentHost === $this->relayHost() && $currentHost !== $envelope['return_host'];
     }
 
     /**
@@ -360,6 +368,11 @@ final class PrStandOAuthBridge
             'services.oauth_bridge.host_pattern',
             '/^pr[0-9]+\.test\.casini\.ru$/'
         );
+    }
+
+    private function relayHost(): string
+    {
+        return strtolower((string) config('services.oauth_bridge.relay_host', 'test.casini.ru'));
     }
 
     private function sign(string $payload): string

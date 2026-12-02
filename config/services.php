@@ -114,6 +114,7 @@ return [
     */
     'oauth_bridge' => [
         'secret' => env('OAUTH_BRIDGE_SECRET'),
+        'relay_host' => env('OAUTH_BRIDGE_RELAY_HOST', 'test.casini.ru'),
         'host_pattern' => env('OAUTH_BRIDGE_HOST_PATTERN', '/^pr[0-9]+\.test\.casini\.ru$/'),
         'allowed_callback_paths' => [
             '/yandex-direct/callback',

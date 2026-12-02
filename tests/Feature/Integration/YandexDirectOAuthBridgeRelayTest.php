@@ -87,6 +87,13 @@ class YandexDirectOAuthBridgeRelayTest extends TestCase
             'state' => $metrikaState,
         ]));
         $wrongProvider->assertRedirect(route('login'));
+
+        $directState = $this->issueStandState(PrStandOAuthBridge::PROVIDER_DIRECT);
+        $wrongRelayHost = $this->get('https://pr24.test.casini.ru/yandex-direct/callback?'.http_build_query([
+            'code' => 'auth-code',
+            'state' => $directState,
+        ]));
+        $wrongRelayHost->assertRedirect(route('login'));
     }
 
     #[Test]

@@ -127,10 +127,82 @@ class PrStandOAuthBridgeTest extends TestCase
         $this->assertStringContainsString('code=auth-code', $url);
         $this->assertStringContainsString('state=', $url);
 
+        $otherStandRequest = Request::create(
+            'https://pr24.test.casini.ru/yandex-direct/callback',
+            'GET',
+            ['state' => $state, 'code' => 'auth-code']
+        );
+        $this->assertFalse($this->bridge->shouldRelayToStand($otherStandRequest, $state, PrStandOAuthBridge::PROVIDER_DIRECT));
+
+        $prodRequest = Request::create(
+            'https://casini.ru/yandex-direct/callback',
+            'GET',
+            ['state' => $state, 'code' => 'auth-code']
+        );
+        $this->assertFalse($this->bridge->shouldRelayToStand($prodRequest, $state, PrStandOAuthBridge::PROVIDER_DIRECT));
+
         $errorUrl = $this->bridge->standCallbackUrl($envelope, null, $state, 'access_denied', 'User cancelled');
         $this->assertStringStartsWith('https://pr22.test.casini.ru/yandex-direct/callback?', $errorUrl);
         $this->assertStringContainsString('error=access_denied', $errorUrl);
         $this->assertStringNotContainsString('code=', $errorUrl);
+    }
+
+    #[Test]
+    public function test_unwrap_rejects_non_string_and_non_int_fields(): void
+    {
+        $badOuter = rtrim(strtr(base64_encode(json_encode([
+            'bridge' => 1,
+            'payload' => ['array'],
+            'sig' => ['sig'],
+        ], JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+        $this->assertNull($this->bridge->unwrapIfBridge($badOuter));
+
+        $badInnerPayload = rtrim(strtr(base64_encode(json_encode([
+            'v' => 2,
+            'n' => ['nonce'],
+            'h' => 'pr22.test.casini.ru',
+            'p' => PrStandOAuthBridge::PROVIDER_DIRECT,
+            'exp' => 'not-an-int',
+        ], JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+        $sig = hash_hmac('sha256', $badInnerPayload, 'test-bridge-secret');
+        $badInner = rtrim(strtr(base64_encode(json_encode([
+            'bridge' => 1,
+            'payload' => $badInnerPayload,
+            'sig' => $sig,
+        ], JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+        $this->assertNull($this->bridge->unwrapIfBridge($badInner));
+    }
+
+    #[Test]
+    public function test_single_use_state_with_database_cache_for_direct_and_metrika(): void
+    {
+        $prevStore = config('cache.default');
+        config(['cache.default' => 'database']);
+        Cache::setDefaultDriver('database');
+
+        try {
+            $user = $this->fakeUser(77);
+            foreach ([PrStandOAuthBridge::PROVIDER_DIRECT, PrStandOAuthBridge::PROVIDER_METRIKA] as $provider) {
+                $req = $this->makeAuthRequest('https://pr22.test.casini.ru/yandex-direct/connect', $user);
+                $state = $this->bridge->issueState($req, ['project_id' => 5, 'popup' => true], $provider);
+
+                $cb = $this->makeAuthRequest('https://pr22.test.casini.ru/yandex-direct/callback', $user);
+                $cb->setLaravelSession($req->session());
+
+                $data = $this->bridge->consumeAuthenticatedState($cb, $state, $provider);
+                $this->assertSame(5, $data['project_id']);
+
+                try {
+                    $this->bridge->consumeAuthenticatedState($cb, $state, $provider);
+                    $this->fail('Expected replay rejection for '.$provider);
+                } catch (\RuntimeException) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+        } finally {
+            config(['cache.default' => $prevStore]);
+            Cache::setDefaultDriver((string) $prevStore);
+        }
     }
 
     #[Test]
