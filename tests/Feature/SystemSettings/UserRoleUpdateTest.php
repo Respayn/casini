@@ -10,6 +10,8 @@ use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RolesTableSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -402,5 +404,34 @@ class UserRoleUpdateTest extends TestCase
         $this->target->refresh();
         $this->assertTrue($this->target->hasRole(RoleEnum::SEO_SPECIALIST->value));
         $this->assertFalse($this->target->hasRole(RoleEnum::CA_SPECIALIST->value));
+    }
+
+    public function test_rejected_role_conflict_does_not_delete_existing_user_photo(): void
+    {
+        Storage::fake('public');
+
+        $photoPath = UploadedFile::fake()->image('avatar.jpg')->store('user_photos', 'public');
+        $this->target->update(['image_path' => $photoPath]);
+
+        $seoRole = Role::findByName(RoleEnum::SEO_SPECIALIST->value);
+        $krRole = Role::findByName(RoleEnum::CA_SPECIALIST->value);
+
+        $firstCard = Livewire::test('pages::system-settings.users-edit', ['user' => $this->target]);
+        $secondCard = Livewire::test('pages::system-settings.users-edit', ['user' => $this->target]);
+
+        $firstCard
+            ->set('form.role_id', $seoRole->id)
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $secondCard
+            ->set('form.role_id', $krRole->id)
+            ->set('form.delete_photo', true)
+            ->call('save')
+            ->assertHasErrors(['form.role_id']);
+
+        $this->target->refresh();
+        $this->assertSame($photoPath, $this->target->image_path);
+        Storage::disk('public')->assertExists($photoPath);
     }
 }
