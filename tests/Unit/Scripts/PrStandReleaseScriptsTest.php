@@ -31,14 +31,30 @@ class PrStandReleaseScriptsTest extends TestCase
 
         $this->assertStringContainsString('повторная выкладка того же коммита запрещена', $script);
         $artifactCheckPos = strpos($script, 'deploy-artifacts/${COMMIT}.tar.gz');
+        $worktreeAddPos = strpos($script, 'worktree add --detach');
+        $resetHardPos = strpos($script, 'git reset --hard');
         $rsyncBuildPos = strpos($script, 'rsync -az --delete "${BUILD_WT}/public/build/"');
         $this->assertNotFalse($artifactCheckPos);
+        $this->assertNotFalse($worktreeAddPos);
+        $this->assertNotFalse($resetHardPos);
         $this->assertNotFalse($rsyncBuildPos);
+        $this->assertLessThan(
+            $worktreeAddPos,
+            $artifactCheckPos,
+            'same-SHA guard must run before creating build worktree'
+        );
+        $this->assertLessThan(
+            $resetHardPos,
+            $artifactCheckPos,
+            'same-SHA guard must run before changing test server state'
+        );
         $this->assertLessThan(
             $rsyncBuildPos,
             $artifactCheckPos,
             'same-SHA guard must run before copying public/build'
         );
+        $this->assertStringContainsString('.tar.gz.tmp', $script);
+        $this->assertStringContainsString('deploy-verified.json.tmp', $script);
         $this->assertStringContainsString('PUBLISH_RC', $script);
     }
 
@@ -145,6 +161,43 @@ class PrStandReleaseScriptsTest extends TestCase
     }
 
     #[Test]
+    public function test_publish_fails_and_cleans_archive_when_metadata_path_is_directory(): void
+    {
+        $lib = base_path('scripts/lib/deploy-verified-artifact.sh');
+        $this->assertFileExists($lib);
+
+        $root = sys_get_temp_dir().'/casini-verified-dir-'.uniqid('', true);
+        $build = $root.'/build';
+        $artifacts = $root.'/artifacts';
+        $verifiedDir = $root.'/deploy-verified-dir';
+        mkdir($build, 0777, true);
+        mkdir($artifacts, 0777, true);
+        mkdir($verifiedDir, 0777, true);
+        file_put_contents($build.'/app.js', "console.log('casini');\n");
+        $commit = str_repeat('c', 40);
+
+        $cmd = sprintf(
+            'bash -c %s',
+            escapeshellarg(
+                'set +e; '.
+                'source '.escapeshellarg($lib).'; '.
+                'SUM="$(publish_deploy_verified_artifact '.
+                escapeshellarg($build).' '.
+                escapeshellarg($artifacts).' '.
+                escapeshellarg($commit).' '.
+                escapeshellarg($verifiedDir).
+                ')"; RC=$?; printf "%s\n" "$SUM"; exit $RC'
+            )
+        );
+        $out = [];
+        $code = 0;
+        exec($cmd.' 2>/dev/null', $out, $code);
+        $this->assertNotSame(0, $code);
+        $this->assertSame('', trim(implode("\n", $out)));
+        $this->assertFileDoesNotExist($artifacts.'/'.$commit.'.tar.gz');
+    }
+
+    #[Test]
     public function test_deploy_prod_requires_sha_argument_and_release_dir(): void
     {
         $script = file_get_contents(base_path('scripts/deploy-tested-commit-to-prod.sh'));
@@ -159,6 +212,7 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString("--exclude '.env.bak*'", $script);
         $this->assertStringContainsString('повторная выкладка того же коммита запрещена', $script);
         $this->assertStringContainsString('deploy-commit.txt', $script);
+        $this->assertStringContainsString('deploy-smoke-verified.txt', $script);
     }
 
     #[Test]

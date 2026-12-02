@@ -69,11 +69,15 @@ if [[ "${ACTUAL_SUM}" != "${VERIFIED_SUM}" ]]; then
   exit 1
 fi
 
-echo "==> Проверка: этот SHA ещё не на проде"
+echo "==> Проверка: этот SHA ещё не выложен и не подтверждён smoke на проде"
 PROD_COMMIT="$(ssh "${PROD_HOST}" "if [[ -f ${PROD_APP_DIR}/storage/app/deploy-commit.txt ]]; then tr -d '[:space:]' < ${PROD_APP_DIR}/storage/app/deploy-commit.txt; fi" || true)"
-if [[ "${PROD_COMMIT}" == "${COMMIT}" ]]; then
-  echo "ERROR: на проде уже ${SHORT}, повторная выкладка того же коммита запрещена" >&2
+PROD_VERIFIED="$(ssh "${PROD_HOST}" "if [[ -f ${PROD_APP_DIR}/storage/app/deploy-smoke-verified.txt ]]; then tr -d '[:space:]' < ${PROD_APP_DIR}/storage/app/deploy-smoke-verified.txt; fi" || true)"
+if [[ "${PROD_COMMIT}" == "${COMMIT}" && "${PROD_VERIFIED}" == "${COMMIT}" ]]; then
+  echo "ERROR: на проде уже ${SHORT} и smoke подтверждён, повторная выкладка того же коммита запрещена" >&2
   exit 1
+fi
+if [[ "${PROD_COMMIT}" == "${COMMIT}" ]]; then
+  echo "WARN: на проде уже записан ${SHORT}, но smoke не подтверждён — повторяем выкладку и проверку"
 fi
 
 echo "==> Проверка PHP CLI на проде (нужен 8.2+)"
@@ -171,6 +175,8 @@ if [[ "${REMOTE_COMMIT}" != "${COMMIT}" ]]; then
   echo "ERROR: deploy-commit.txt на проде = ${REMOTE_COMMIT}, ожидался ${COMMIT}" >&2
   exit 1
 fi
+
+ssh "${PROD_HOST}" "printf '%s\n' '${COMMIT}' > ${PROD_APP_DIR}/storage/app/deploy-smoke-verified.txt"
 
 echo "OK: https://casini.ru на ${SHORT}"
 echo "NOTE: откат каталога релиза не возвращает схему базы"

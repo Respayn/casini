@@ -40,6 +40,12 @@ COMMIT="$(git -C "${ROOT_DIR}" rev-parse "origin/${BRANCH}")"
 SHORT="$(git -C "${ROOT_DIR}" rev-parse --short "${COMMIT}")"
 echo "commit=${COMMIT} short=${SHORT}"
 
+echo "==> Проверка: этот SHA ещё не выкладывали на test"
+if ssh "${STAGING_HOST}" "test -f ${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"; then
+  echo "ERROR: архив ${SHORT} уже есть на test, повторная выкладка того же коммита запрещена" >&2
+  exit 1
+fi
+
 BUILD_WT="$(mktemp -d "${TMPDIR:-/tmp}/casini-test-build.XXXXXX")"
 echo "==> Worktree сборки: ${BUILD_WT} @ ${SHORT}"
 git -C "${ROOT_DIR}" worktree add --detach "${BUILD_WT}" "${COMMIT}"
@@ -73,12 +79,6 @@ git clean -fd \
 COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-interaction
 sudo -u www-data php artisan migrate --force
 REMOTE
-
-echo "==> Проверка: этот SHA ещё не выкладывали на test"
-if ssh "${STAGING_HOST}" "test -f ${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"; then
-  echo "ERROR: архив ${SHORT} уже есть на test, повторная выкладка того же коммита запрещена" >&2
-  exit 1
-fi
 
 echo "==> Выкладка public/build"
 rsync -az --delete "${BUILD_WT}/public/build/" "${STAGING_HOST}:${APP_DIR}/public/build/"
@@ -122,9 +122,23 @@ if (( PUBLISH_RC != 0 )) || [[ ! "${CHECKSUM}" =~ ^[a-f0-9]{64}$ ]]; then
   exit 1
 fi
 
-scp -q "${LOCAL_ARTIFACTS}/${COMMIT}.tar.gz" \
-  "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"
-scp -q "${ARTIFACT_DIR}/deploy-verified.json" "${STAGING_HOST}:${APP_DIR}/storage/app/deploy-verified.json"
-ssh "${STAGING_HOST}" "chown -R www-data:www-data ${APP_DIR}/storage/app/deploy-verified.json ${APP_DIR}/storage/app/deploy-artifacts"
+REMOTE_TAR_TMP="${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz.tmp"
+REMOTE_JSON_TMP="${APP_DIR}/storage/app/deploy-verified.json.tmp"
+if ! scp -q "${LOCAL_ARTIFACTS}/${COMMIT}.tar.gz" "${STAGING_HOST}:${REMOTE_TAR_TMP}" || \
+   ! scp -q "${ARTIFACT_DIR}/deploy-verified.json" "${STAGING_HOST}:${REMOTE_JSON_TMP}"; then
+  ssh "${STAGING_HOST}" "rm -f '${REMOTE_TAR_TMP}' '${REMOTE_JSON_TMP}'" || true
+  echo "ERROR: не удалось загрузить артефакты фронта на test для ${SHORT}" >&2
+  exit 1
+fi
+ssh "${STAGING_HOST}" bash -s -- "${APP_DIR}" "${COMMIT}" "${REMOTE_TAR_TMP}" "${REMOTE_JSON_TMP}" <<'REMOTE'
+set -euo pipefail
+APP_DIR="$1"
+COMMIT="$2"
+REMOTE_TAR_TMP="$3"
+REMOTE_JSON_TMP="$4"
+mv -f "${REMOTE_TAR_TMP}" "${APP_DIR}/storage/app/deploy-artifacts/${COMMIT}.tar.gz"
+mv -f "${REMOTE_JSON_TMP}" "${APP_DIR}/storage/app/deploy-verified.json"
+chown -R www-data:www-data "${APP_DIR}/storage/app/deploy-verified.json" "${APP_DIR}/storage/app/deploy-artifacts"
+REMOTE
 
 echo "OK: https://test.casini.ru на ${SHORT} (verified ${CHECKSUM:0:12}…)"

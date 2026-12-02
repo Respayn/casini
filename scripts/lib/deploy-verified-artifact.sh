@@ -34,13 +34,36 @@ write_deploy_verified_json() {
   local commit="$2"
   local checksum="$3"
   local verified_at="${4:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
-  cat > "${out_json}" <<JSON
+
+  if [[ -d "${out_json}" ]]; then
+    echo "ERROR: путь метаданных является каталогом: ${out_json}" >&2
+    return 1
+  fi
+
+  local out_dir
+  out_dir="$(dirname "${out_json}")"
+  mkdir -p "${out_dir}" || return 1
+
+  local tmp_json
+  tmp_json="$(mktemp "${out_dir}/deploy-verified.XXXXXX.json")" || return 1
+  if ! cat > "${tmp_json}" <<JSON
 {
   "commit": "${commit}",
   "build_sha256": "${checksum}",
   "verified_at": "${verified_at}"
 }
 JSON
+  then
+    rm -f "${tmp_json}"
+    echo "ERROR: не удалось записать метаданные ${out_json}" >&2
+    return 1
+  fi
+
+  if ! mv -f "${tmp_json}" "${out_json}"; then
+    rm -f "${tmp_json}"
+    echo "ERROR: не удалось сохранить метаданные ${out_json}" >&2
+    return 1
+  fi
 }
 
 # Публикует новый архив artifacts_dir/<commit>.tar.gz и паспорт.
@@ -80,6 +103,9 @@ publish_deploy_verified_artifact() {
     return 1
   fi
 
-  write_deploy_verified_json "${verified_json}" "${commit}" "${checksum}"
+  if ! write_deploy_verified_json "${verified_json}" "${commit}" "${checksum}"; then
+    rm -f "${kept}"
+    return 1
+  fi
   printf '%s\n' "${checksum}"
 }
