@@ -11,6 +11,8 @@ use App\Models\YandexSearchApiDailyTopPercent;
 use App\Models\YandexSearchApiIncompleteDay;
 use App\Services\IntegrationSync\Collectors\YandexSearchApiDailyPositionsCollector;
 use App\Services\YandexSearchApi\YandexSearchApiAuthException;
+use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
+use App\Services\YandexSearchApi\YandexSearchApiRateLimitedException;
 use App\Services\YandexSearchApi\YandexSearchApiSerpSyncService;
 use App\Services\YandexSearchApiService;
 use Database\Seeders\IntegrationSeeder;
@@ -868,5 +870,134 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $this->assertTrue($second->ok);
         $this->assertSame(4, $apiCalls);
         $this->assertSame(4, SerpPosition::query()->count());
+    }
+
+    public function test_collect_range_keeps_incomplete_day_after_exhausted_429(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.collect_time_budget_seconds' => 540,
+        ]);
+
+        Agency::query()->orderBy('id')->first()
+            ?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один', 'фраза два']],
+                ],
+            ],
+        ]);
+
+        $day = Carbon::parse('2026-12-01', 'UTC');
+        YandexSearchApiDailyTopPercent::upsertDaily($project->id, $day->toDateString(), 80.0, 5);
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('searchWeb')
+            ->once()
+            ->andReturn([
+                ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
+            ]);
+        $searchApi->shouldReceive('resolvePositionForDomain')
+            ->once()
+            ->andReturn(1);
+        $searchApi->shouldReceive('searchWeb')
+            ->once()
+            ->andThrow(new YandexSearchApiRateLimitedException(
+                'Яндекс ограничил частоту запросов Search API. Съём продолжится со следующей попытки.'
+            ));
+
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        $result = app(YandexSearchApiDailyPositionsCollector::class)
+            ->collectRange($project->id, $day->copy(), $day->copy());
+
+        $this->assertFalse($result->ok);
+        $this->assertTrue($result->requeue);
+        $this->assertFalse($result->continueManual);
+        $this->assertSame(1, SerpPosition::query()->count());
+        $this->assertTrue(
+            YandexSearchApiIncompleteDay::query()
+                ->where('project_id', $project->id)
+                ->whereDate('date', $day->toDateString())
+                ->exists()
+        );
+
+        $row = YandexSearchApiDailyTopPercent::query()
+            ->where('project_id', $project->id)
+            ->whereDate('date', $day->toDateString())
+            ->first();
+        $this->assertNotNull($row);
+        $this->assertSame(80.0, (float) $row->top_10_percent);
+        $this->assertSame(5, (int) $row->phrases_count);
+    }
+
+    public function test_collect_range_marks_continue_manual_on_time_budget(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.collect_time_budget_seconds' => 540,
+        ]);
+
+        Agency::query()->orderBy('id')->first()
+            ?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один', 'фраза два']],
+                ],
+            ],
+        ]);
+
+        $day = Carbon::parse('2026-12-01', 'UTC');
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('searchWeb')
+            ->once()
+            ->andReturn([
+                ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
+            ]);
+        $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
+        $searchApi->shouldReceive('searchWeb')
+            ->once()
+            ->andThrow(new YandexSearchApiCollectInterrupted(
+                'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.'
+            ));
+
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        $result = app(YandexSearchApiDailyPositionsCollector::class)
+            ->collectRange($project->id, $day->copy(), $day->copy());
+
+        $this->assertFalse($result->ok);
+        $this->assertTrue($result->requeue);
+        $this->assertTrue($result->continueManual);
+        $this->assertSame(1, SerpPosition::query()->count());
     }
 }

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
+use App\Services\YandexSearchApi\YandexSearchApiRateLimitedException;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
@@ -124,7 +125,7 @@ class YandexSearchApiService
                     continue;
                 }
 
-                throw new \RuntimeException(self::RATE_LIMIT_HUMAN_MESSAGE);
+                throw new YandexSearchApiRateLimitedException(self::RATE_LIMIT_HUMAN_MESSAGE);
             }
 
             if ($response->serverError()) {
@@ -171,35 +172,12 @@ class YandexSearchApiService
     private function waitForRateLimit(?Carbon $deadline = null): void
     {
         $intervalMs = max(0, (int) config('services.yandex_search_api.min_interval_ms', 1500));
-        $store = Cache::getStore();
+        $lockSeconds = max(10, (int) ceil($intervalMs / 1000) + 5);
+        $lockWaitSeconds = $this->resolveLockWaitSeconds($deadline);
 
-        if ($store instanceof LockProvider) {
-            $lockWaitSeconds = max(0, (int) config('services.yandex_search_api.lock_wait_seconds', 10));
-            $remainingSeconds = $this->remainingSeconds($deadline);
-
-            if ($remainingSeconds !== null) {
-                if ($remainingSeconds <= 0) {
-                    throw new YandexSearchApiCollectInterrupted(
-                        'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.',
-                    );
-                }
-
-                $lockWaitSeconds = min($lockWaitSeconds, $remainingSeconds);
-            }
-
-            $lockSeconds = max(10, (int) ceil($intervalMs / 1000) + 5);
-
-            Cache::lock(self::RATE_LIMIT_LOCK_KEY, $lockSeconds)->block(
-                $lockWaitSeconds,
-                function () use ($intervalMs, $deadline): void {
-                    $this->reserveRateLimitSlot($intervalMs, $deadline);
-                }
-            );
-
-            return;
-        }
-
-        $this->reserveRateLimitSlot($intervalMs, $deadline);
+        $this->withRateLimitLock($lockSeconds, $lockWaitSeconds, function () use ($intervalMs, $deadline): void {
+            $this->reserveRateLimitSlot($intervalMs, $deadline);
+        });
     }
 
     /**
@@ -221,17 +199,59 @@ class YandexSearchApiService
             return;
         }
 
-        $nowMs = (int) floor(microtime(true) * 1000);
-        $nextAtMs = max((int) Cache::get(self::RATE_LIMIT_CACHE_KEY, 0), $nowMs + $backoffMs);
-        Cache::put(self::RATE_LIMIT_CACHE_KEY, $nextAtMs, now()->addMinutes(5));
+        $lockSeconds = max(10, (int) ceil($backoffMs / 1000) + 5);
+        $lockWaitSeconds = max(0, (int) config('services.yandex_search_api.lock_wait_seconds', 10));
+
+        $this->withRateLimitLock($lockSeconds, $lockWaitSeconds, function () use ($backoffMs): void {
+            $nowMs = (int) floor(microtime(true) * 1000);
+            $nextAtMs = max((int) Cache::get(self::RATE_LIMIT_CACHE_KEY, 0), $nowMs + $backoffMs);
+            Cache::put(self::RATE_LIMIT_CACHE_KEY, $nextAtMs, now()->addMinutes(5));
+        });
+    }
+
+    private function withRateLimitLock(int $lockSeconds, int $lockWaitSeconds, callable $callback): void
+    {
+        $store = Cache::getStore();
+
+        if ($store instanceof LockProvider) {
+            Cache::lock(self::RATE_LIMIT_LOCK_KEY, $lockSeconds)->block($lockWaitSeconds, $callback);
+
+            return;
+        }
+
+        $callback();
+    }
+
+    private function resolveLockWaitSeconds(?Carbon $deadline): int
+    {
+        $lockWaitSeconds = max(0, (int) config('services.yandex_search_api.lock_wait_seconds', 10));
+        $remainingSeconds = $this->remainingSeconds($deadline);
+
+        if ($remainingSeconds === null) {
+            return $lockWaitSeconds;
+        }
+
+        if ($remainingSeconds <= 0) {
+            throw new YandexSearchApiCollectInterrupted(
+                'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.',
+            );
+        }
+
+        return min($lockWaitSeconds, $remainingSeconds);
     }
 
     private function reserveRateLimitSlot(int $intervalMs, ?Carbon $deadline = null): void
     {
-        $nowMs = (int) floor(microtime(true) * 1000);
-        $nextAtMs = (int) Cache::get(self::RATE_LIMIT_CACHE_KEY, 0);
+        while (true) {
+            $nowMs = (int) floor(microtime(true) * 1000);
+            $nextAtMs = (int) Cache::get(self::RATE_LIMIT_CACHE_KEY, 0);
 
-        if ($nextAtMs > $nowMs) {
+            if ($nextAtMs <= $nowMs) {
+                Cache::put(self::RATE_LIMIT_CACHE_KEY, $nowMs + $intervalMs, now()->addMinutes(5));
+
+                return;
+            }
+
             $waitMs = $nextAtMs - $nowMs;
 
             if ($deadline !== null) {
@@ -245,10 +265,7 @@ class YandexSearchApiService
             }
 
             usleep($waitMs * 1000);
-            $nowMs = (int) floor(microtime(true) * 1000);
         }
-
-        Cache::put(self::RATE_LIMIT_CACHE_KEY, $nowMs + $intervalMs, now()->addMinutes(5));
     }
 
     private function ensureWithinDeadline(?Carbon $deadline): void

@@ -236,8 +236,9 @@
 
                 const existing = this.settings.regions[regionIndex].phrases.filter((p) => p.trim() !== '');
                 const incoming = Array.isArray(result.phrases) ? result.phrases : [];
+                const phrasesInOtherRegions = this.nonEmptyPhraseCount - existing.length;
 
-                if (existing.length + incoming.length > this.maxPhrases) {
+                if (phrasesInOtherRegions + existing.length + incoming.length > this.maxPhrases) {
                     this.docxError = this.phraseLimitError;
                     return;
                 }

@@ -4,6 +4,7 @@ namespace Tests\Unit\Services;
 
 use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
+use App\Services\YandexSearchApi\YandexSearchApiRateLimitedException;
 use App\Services\YandexSearchApiService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Carbon;
@@ -114,8 +115,8 @@ class YandexSearchApiServiceUnitTest extends TestCase
 
         try {
             $service->searchWeb('фраза без удачи', 213);
-            $this->fail('Ожидался RuntimeException после исчерпания повторов 429');
-        } catch (\RuntimeException $e) {
+            $this->fail('Ожидался YandexSearchApiRateLimitedException после исчерпания повторов 429');
+        } catch (YandexSearchApiRateLimitedException $e) {
             $this->assertStringContainsString('ограничил частоту запросов', $e->getMessage());
             $this->assertStringNotContainsString('429', $e->getMessage());
             Http::assertSentCount(3);

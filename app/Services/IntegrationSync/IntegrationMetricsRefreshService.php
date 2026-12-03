@@ -143,7 +143,9 @@ class IntegrationMetricsRefreshService
     /**
      * Съём одного проекта без повторного consume (фоновая задача).
      *
-     * @return 'updated'|'failed'|'skipped'
+     * @param  list<string>  $skipCollectorKeys
+     * @param  list<string>|null  $completedCollectorKeys
+     * @return 'updated'|'failed'|'skipped'|'continue'
      */
     public function refreshSingleProject(
         int $agencyId,
@@ -153,12 +155,20 @@ class IntegrationMetricsRefreshService
         Carbon $periodTo,
         bool $withDirectBudget,
         ?Carbon $jobDeadline = null,
+        array $skipCollectorKeys = [],
+        ?array &$completedCollectorKeys = null,
     ): string {
         [$from, $to] = $this->resolvePeriod($periodFrom, $periodTo);
         $collectors = $this->dispatcher->collectors();
         $applicable = $this->collectorsForProject($collectors, $projectId);
+        $skip = array_values(array_unique(array_map('strval', $skipCollectorKeys)));
+        $completed = $skip;
 
         if ($applicable === [] && ! $withDirectBudget) {
+            if ($completedCollectorKeys !== null) {
+                $completedCollectorKeys = $completed;
+            }
+
             return 'skipped';
         }
 
@@ -167,11 +177,17 @@ class IntegrationMetricsRefreshService
         $hadWork = false;
 
         foreach ($applicable as $collector) {
+            $collectorKey = $collector->key();
+
+            if (in_array($collectorKey, $skip, true)) {
+                continue;
+            }
+
             $hadWork = true;
             $this->progress->setCurrentStep(
                 $agencyId,
                 $projectId,
-                $collector->key(),
+                $collectorKey,
                 $projectIndex,
             );
 
@@ -180,7 +196,7 @@ class IntegrationMetricsRefreshService
             } catch (Throwable $e) {
                 Log::warning('Integration refresh: collectRange threw', [
                     'project_id' => $projectId,
-                    'collector' => $collector->key(),
+                    'collector' => $collectorKey,
                     'message' => $e->getMessage(),
                 ]);
 
@@ -191,23 +207,32 @@ class IntegrationMetricsRefreshService
             }
 
             if ($result->ok) {
-                $this->syncIssueStatus->recordSuccess($projectId, $collector->key());
+                $completed[] = $collectorKey;
+                $this->syncIssueStatus->recordSuccess($projectId, $collectorKey);
 
                 continue;
+            }
+
+            if ($result->continueManual) {
+                if ($completedCollectorKeys !== null) {
+                    $completedCollectorKeys = array_values(array_unique($completed));
+                }
+
+                return 'continue';
             }
 
             $allOk = false;
             $hadFailure = true;
             $error = filled($result->error) ? $result->error : 'Ошибка съёма данных';
-            $this->syncIssueStatus->recordFailure($projectId, $collector->key(), $error);
+            $this->syncIssueStatus->recordFailure($projectId, $collectorKey, $error);
             event(new IntegrationSyncFailed(
                 projectId: $projectId,
                 error: $error,
-                collector: $collector->key(),
+                collector: $collectorKey,
             ));
         }
 
-        if ($withDirectBudget) {
+        if ($withDirectBudget && ! in_array('direct_budget', $skip, true)) {
             $hadWork = true;
             $this->progress->setCurrentStep(
                 $agencyId,
@@ -216,6 +241,15 @@ class IntegrationMetricsRefreshService
                 $projectIndex,
             );
             $this->directMetricsService->refreshBudgetsForcedWithoutThrottle([$projectId]);
+            $completed[] = 'direct_budget';
+        }
+
+        if ($completedCollectorKeys !== null) {
+            $completedCollectorKeys = array_values(array_unique($completed));
+        }
+
+        if (! $hadWork && $skip !== []) {
+            return 'updated';
         }
 
         if (! $hadWork) {

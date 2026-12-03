@@ -366,12 +366,25 @@ class extends Component
     public function updatedIntegrationSettings(mixed $value = null, ?string $key = null): void
     {
         // Тогл на карточке: wire:model="integrationSettings.{id}.isEnabled"
-        if ($key === null || str_ends_with($key, 'isEnabled') || str_ends_with($key, '.isEnabled')) {
-            $this->rebuildParameterCalculationRows();
+        if ($key !== null && (str_ends_with($key, 'isEnabled') || str_ends_with($key, '.isEnabled'))) {
+            if ((bool) $value === true) {
+                $integrationId = $this->integrationIdFromSettingsKey($key);
+
+                if ($integrationId !== null) {
+                    try {
+                        $this->assertEnabledYandexSearchApiPhraseLimit($integrationId);
+                    } catch (ValidationException $e) {
+                        $this->integrationSettings[$integrationId]->isEnabled = false;
+                        throw $e;
+                    }
+                }
+            }
+
+            $this->markPendingChanges();
         }
 
-        if ($key !== null && (str_ends_with($key, 'isEnabled') || str_ends_with($key, '.isEnabled'))) {
-            $this->markPendingChanges();
+        if ($key === null || str_ends_with($key, 'isEnabled') || str_ends_with($key, '.isEnabled')) {
+            $this->rebuildParameterCalculationRows();
         }
     }
 
@@ -545,6 +558,59 @@ class extends Component
             if ((bool) ($setting->isEnabled ?? false)) {
                 $setting->isEnabled = false;
             }
+        }
+    }
+
+    private function integrationIdFromSettingsKey(string $key): ?int
+    {
+        if (! preg_match('/(?:^|\.)(\d+)\.isEnabled$/', $key, $matches)) {
+            return null;
+        }
+
+        $integrationId = (int) $matches[1];
+
+        return $integrationId > 0 ? $integrationId : null;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>|array<int, mixed>  $regions
+     */
+    private function assertYandexSearchApiPhraseLimit(array $regions): void
+    {
+        if (PhraseDuplicateHelper::exceedsPhraseLimit($regions)) {
+            throw ValidationException::withMessages([
+                'regions' => 'В одном клиенто-проекте не больше 200 фраз.',
+            ]);
+        }
+    }
+
+    private function assertEnabledYandexSearchApiPhraseLimit(int $integrationId): void
+    {
+        $setting = $this->integrationSettings->get($integrationId);
+
+        if ($setting === null || ($setting->integration->code ?? null) !== 'yandex_search_api') {
+            return;
+        }
+
+        $regions = is_array($setting->settings['regions'] ?? null)
+            ? $setting->settings['regions']
+            : [];
+
+        $this->assertYandexSearchApiPhraseLimit($regions);
+    }
+
+    private function assertEnabledSearchApiIntegrationsPhraseLimit(): void
+    {
+        foreach ($this->integrationSettings as $integrationId => $setting) {
+            if (! (bool) ($setting->isEnabled ?? false)) {
+                continue;
+            }
+
+            if (($setting->integration->code ?? null) !== 'yandex_search_api') {
+                continue;
+            }
+
+            $this->assertEnabledYandexSearchApiPhraseLimit((int) $integrationId);
         }
     }
 
@@ -843,7 +909,7 @@ class extends Component
             $this->autoEnabledGoogleSheetsForSeo = false;
         }
 
-        if ($integration?->code === 'yandex_search_api' && ($projectIntegrationData->isEnabled ?? false)) {
+        if ($integration?->code === 'yandex_search_api') {
             $regions = $projectIntegrationData->settings['regions'] ?? [];
 
             if (! is_array($regions)) {
@@ -852,13 +918,11 @@ class extends Component
                 ]);
             }
 
-            if (PhraseDuplicateHelper::exceedsPhraseLimit($regions)) {
-                throw ValidationException::withMessages([
-                    'regions' => 'В одном клиенто-проекте не больше 200 фраз.',
-                ]);
-            }
+            $this->assertYandexSearchApiPhraseLimit($regions);
 
-            if (! PhraseDuplicateHelper::isValidForSave($regions)) {
+            if (($projectIntegrationData->isEnabled ?? false)
+                && ! PhraseDuplicateHelper::isValidForSave($regions)
+            ) {
                 throw ValidationException::withMessages([
                     'regions' => 'Проверьте регионы и фразы: нужны код региона, непустые фразы без дубликатов.',
                 ]);
@@ -1763,6 +1827,10 @@ class extends Component
     {
         $this->ensureCanEdit();
 
+        if ($isEnabled) {
+            $this->assertEnabledYandexSearchApiPhraseLimit($integrationId);
+        }
+
         $this->integrationSettings[$integrationId]->isEnabled = $isEnabled;
         $this->refreshParameterCalculationRows();
         $this->markPendingChanges();
@@ -1980,6 +2048,7 @@ class extends Component
             $this->projectService->saveProjectUtmMapping($utmMappingsData, $project->id);
 
             $this->disableHiddenIntegrations();
+            $this->assertEnabledSearchApiIntegrationsPhraseLimit();
 
             $this->integrationService->updateIntegrationsSettings($project->id, $this->integrationSettings);
 

@@ -14,6 +14,7 @@ use App\Repositories\YandexSearchApiIncompleteDayRepository;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
 use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
+use App\Services\YandexSearchApi\YandexSearchApiRateLimitedException;
 use App\Services\YandexSearchApi\YandexSearchApiSerpSyncService;
 use App\Services\YandexSearchApiService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -179,6 +180,16 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                 $e->getMessage(),
                 requeue: false,
             );
+        } catch (YandexSearchApiRateLimitedException $e) {
+            Log::warning('Integration sync: Yandex Search API rate limited', [
+                'project_id' => $projectId,
+                'message' => $e->getMessage(),
+            ]);
+
+            return IntegrationSyncResult::failure(
+                $e->getMessage(),
+                requeue: true,
+            );
         } catch (LockTimeoutException $e) {
             Log::warning('Integration sync: Yandex Search API rate lock busy', [
                 'project_id' => $projectId,
@@ -218,6 +229,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
             return IntegrationSyncResult::failure(
                 $e->getMessage(),
                 requeue: true,
+                continueManual: true,
             );
         } catch (\Throwable $e) {
             Log::warning('Integration sync: Yandex Search API range failed', [
@@ -322,6 +334,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                 ConnectionException|
                 LockTimeoutException|
                 YandexSearchApiCollectInterrupted|
+                YandexSearchApiRateLimitedException|
                 YandexSearchApiAuthException $e
             ) {
                 throw $e;

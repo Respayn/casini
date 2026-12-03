@@ -27,6 +27,12 @@ class RefreshReportIntegrationsJob implements ShouldQueue
 
     public int $timeout = 600;
 
+    /** Сколько дополнительных проходов после обрыва по времени (первый проход + это число). */
+    public const MAX_CONTINUATION_ATTEMPTS = 3;
+
+    /**
+     * @param  list<string>  $completedCollectorKeys
+     */
     public function __construct(
         public int $userId,
         public int $agencyId,
@@ -39,6 +45,8 @@ class RefreshReportIntegrationsJob implements ShouldQueue
         public bool $withDirectBudget,
         public bool $recalculateBonuses,
         public string $runId,
+        public int $continuationAttempt = 0,
+        public array $completedCollectorKeys = [],
     ) {}
 
     public function handle(
@@ -65,6 +73,11 @@ class RefreshReportIntegrationsJob implements ShouldQueue
         }
 
         $jobDeadline = Carbon::now()->addSeconds(max(1, $this->timeout - 60));
+        $skipCollectorKeys = array_values(array_map(
+            static fn ($key): string => (string) $key,
+            $this->completedCollectorKeys,
+        ));
+        $completedCollectorKeys = $skipCollectorKeys;
 
         try {
             $outcome = $metricsRefreshService->refreshSingleProject(
@@ -75,6 +88,8 @@ class RefreshReportIntegrationsJob implements ShouldQueue
                 Carbon::parse($this->periodTo)->startOfDay(),
                 $this->withDirectBudget,
                 $jobDeadline,
+                $skipCollectorKeys,
+                $completedCollectorKeys,
             );
         } catch (Throwable $e) {
             Log::warning('Manual refresh job failed', [
@@ -82,6 +97,44 @@ class RefreshReportIntegrationsJob implements ShouldQueue
                 'agency_id' => $this->agencyId,
                 'product' => $this->product,
                 'message' => $e->getMessage(),
+            ]);
+            $outcome = 'failed';
+        }
+
+        if ($outcome === 'continue') {
+            if ($this->continuationAttempt < self::MAX_CONTINUATION_ATTEMPTS) {
+                Log::info('Manual refresh continues after time budget', [
+                    'project_id' => $this->projectId,
+                    'agency_id' => $this->agencyId,
+                    'run_id' => $this->runId,
+                    'continuation_attempt' => $this->continuationAttempt + 1,
+                    'completed_collectors' => $completedCollectorKeys,
+                ]);
+
+                self::dispatch(
+                    userId: $this->userId,
+                    agencyId: $this->agencyId,
+                    product: $this->product,
+                    projectId: $this->projectId,
+                    projectIndex: $this->projectIndex,
+                    periodFrom: $this->periodFrom,
+                    periodTo: $this->periodTo,
+                    includeVat: $this->includeVat,
+                    withDirectBudget: $this->withDirectBudget,
+                    recalculateBonuses: $this->recalculateBonuses,
+                    runId: $this->runId,
+                    continuationAttempt: $this->continuationAttempt + 1,
+                    completedCollectorKeys: $completedCollectorKeys,
+                );
+
+                return;
+            }
+
+            Log::warning('Manual refresh exhausted continuation attempts', [
+                'project_id' => $this->projectId,
+                'agency_id' => $this->agencyId,
+                'run_id' => $this->runId,
+                'continuation_attempt' => $this->continuationAttempt,
             ]);
             $outcome = 'failed';
         }
