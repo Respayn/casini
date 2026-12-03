@@ -1891,6 +1891,15 @@
             </div>
         </x-form.form-field>
 
+        <x-feedback.notice
+            class="mb-0 max-w-[600px]"
+            variant="info"
+            x-show="!isContextAd() && !isSeoPromotion()"
+            x-cloak
+        >
+            Чтобы выбрать цели и настроить отчёты Яндекс Метрики, сначала укажите «Тип клиенто-проекта» («Контекстная реклама» или «SEO-продвижение») в карточке проекта.
+        </x-feedback.notice>
+
         {{-- Контекстная реклама: цели + пакет отчётов --}}
         <div class="flex flex-col gap-5" x-show="isContextAd()" x-cloak>
             <x-form.form-field>

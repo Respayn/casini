@@ -505,6 +505,10 @@ if ! MYSQL_PWD="${ENV_DB_PASS}" mysql -h "${ENV_DB_HOST}" -P "${ENV_DB_PORT}" -u
   exit 1
 fi
 
+mkdir -p storage/app storage/framework/cache storage/framework/sessions storage/framework/views/livewire/classes storage/framework/views/livewire/views storage/logs bootstrap/cache
+find storage bootstrap/cache -type d -exec chmod 775 {} \;
+find storage bootstrap/cache -type f -exec chmod 664 {} \;
+
 composer install --no-dev --optimize-autoloader --no-interaction
 
 if [[ "${ACTION}" == "up" ]]; then
@@ -512,7 +516,16 @@ if [[ "${ACTION}" == "up" ]]; then
   php artisan db:seed --class=RolesTableSeeder --force || true
   php artisan db:seed --class=PermissionSeeder --force || true
   php artisan db:seed --class=IntegrationSeeder --force || true
-  admin_out="$(STAND_ADMIN_PASS_FILE="${ADMIN_PASS_FILE}" php artisan tinker --execute='
+  php artisan db:seed --class=AgencySettingsTableSeeder --force || true
+  php artisan db:seed --class=ProductSeeder --force || true
+  php artisan db:seed --class=ProductNotificationSeeder --force || true
+  php artisan db:seed --class=RatesTableSeeder --force || true
+  php artisan db:seed --class=SearchEnginesSeeder --force || true
+  php artisan db:seed --class=TooltipSeeder --force || true
+  admin_out="$(STAND_ADMIN_PASS_FILE="${ADMIN_PASS_FILE}" php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 $pass = trim((string) file_get_contents((string) getenv("STAND_ADMIN_PASS_FILE")));
 $role = Spatie\Permission\Models\Role::findOrCreate("admin", "web");
 $user = App\Models\User::query()->firstOrNew(["login" => "admin"]);
@@ -524,7 +537,33 @@ $user->is_active = true;
 $user->email_verified_at = $user->email_verified_at ?: now();
 $user->save();
 $user->syncRoles(["admin"]);
-echo Illuminate\Support\Facades\Hash::check($pass, $user->fresh()->password) ? "admin_ok" : "admin_fail";
+$agency = App\Models\Agency::query()->first();
+if ($agency !== null) {
+    $user->agencies()->syncWithoutDetaching([$agency->id]);
+}
+$managerRole = Spatie\Permission\Models\Role::findOrCreate("manager", "web");
+$manager = App\Models\User::query()->firstOrNew(["login" => "manager"]);
+$manager->email = $manager->email ?: "manager@example.com";
+$manager->first_name = $manager->first_name ?: "Менеджер";
+$manager->last_name = $manager->last_name ?: "Стенда";
+$manager->password = $manager->password ?: Illuminate\Support\Str::random(24);
+$manager->is_active = true;
+$manager->email_verified_at = $manager->email_verified_at ?: now();
+$manager->save();
+$manager->syncRoles([$managerRole->name]);
+if ($agency !== null) {
+    $manager->agencies()->syncWithoutDetaching([$agency->id]);
+}
+if (App\Models\Client::query()->count() === 0) {
+    App\Models\Client::query()->create([
+        "name" => "Тестовый клиент",
+        "inn" => "7700000001",
+        "initial_balance" => 0,
+        "manager_id" => $manager->id,
+        "ad_fee_type" => "three_percent",
+    ]);
+}
+echo Illuminate\Support\Facades\Hash::check($pass, $user->fresh()->password) ? "admin_ok\n" : "admin_fail\n";
 ')"
   if ! printf '%s' "${admin_out}" | grep -q 'admin_ok'; then
     echo "ERROR: не удалось создать admin на стенде" >&2
