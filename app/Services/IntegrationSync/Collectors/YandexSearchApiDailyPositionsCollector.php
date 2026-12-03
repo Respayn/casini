@@ -81,14 +81,20 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
             $context->targetDate->copy()->startOfDay(),
             $context->targetDate->copy()->startOfDay(),
             $context->jobDeadline,
+            requireCompleteSnapshot: true,
         );
     }
 
+    /**
+     * @param  bool  $requireCompleteSnapshot  только ночной collect(): без позиций за просроченный день - ошибка.
+     *                                         Backfill / collectRange оставляют пересчёт по сохранённым позициям.
+     */
     public function collectRange(
         int $projectId,
         Carbon $from,
         Carbon $to,
         ?Carbon $jobDeadline = null,
+        bool $requireCompleteSnapshot = false,
     ): IntegrationSyncResult {
         $settings = $this->credentials->yandexSearchApi($projectId);
 
@@ -197,9 +203,11 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                         $this->incompleteDays->mark($projectId, $dateKey);
                     }
                 } elseif (! $isIncomplete) {
-                    // Первый заход уже после смены даты: нет заказов и incomplete, но снимок нужен.
+                    // Только ночной collect(): первый заход после смены даты без позиций - ошибка.
+                    // Backfill через collectRange пересчитывает ТОП по уже сохранённым позициям.
                     if (
-                        ! $dayDone
+                        $requireCompleteSnapshot
+                        && ! $dayDone
                         && ! $canOrderApi
                         && $this->dayMissingRequiredPositions($taskIds, $dateKey, $maxPhrases)
                     ) {
