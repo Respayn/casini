@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property int $project_id
  * @property string $goal_name
  * @property Carbon $month
+ * @property string $grain
  * @property int $conversions
  * @property Carbon $created_at
  * @property Carbon $updated_at
@@ -27,6 +28,7 @@ class YandexMetrikaGoalDirectSummary extends Model
         'project_id',
         'goal_name',
         'month',
+        'grain',
         'conversions',
     ];
 

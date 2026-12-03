@@ -4,11 +4,13 @@ namespace App\Services\ProjectFacts;
 
 use App\Clients\Callibri\Filters\UtmFilter;
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
+use App\Enums\MetrikaStatsGrain;
 use App\Factories\CallibriFilterFactory;
 use App\Models\CallibriLead;
 use App\Repositories\CallibriLeadRepository;
 use App\Repositories\YandexSearchApiDailyTopPercentRepository;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
+use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use DateTimeImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -226,6 +228,9 @@ class ProjectKpiFactsService
         $map = [];
         foreach ($rows as $row) {
             /** @var YandexMetrikaSearchEnginesStats $row */
+            if ($row->getGrain() !== MetrikaStatsGrain::Day->value) {
+                continue;
+            }
             $projectId = $row->getProjectId();
             $day = $row->getMonth()->format('Y-m-d');
             $value = $column === 'conversions' ? $row->getConversions() : $row->getVisits();
@@ -233,6 +238,51 @@ class ProjectKpiFactsService
         }
 
         return $map;
+    }
+
+    /**
+     * Факт визитов/посетителей SEO за окно Статистики.
+     * Для «Посетители» и диапазона больше одного дня - сохранённый итог периода, не сумма дней.
+     */
+    public function seoVisitsForFactWindow(int $projectId, Carbon $from, Carbon $to): ?int
+    {
+        [$from, $to] = $this->clampPeriod($from, $to);
+        if ($from->greaterThan($to)) {
+            return null;
+        }
+
+        $settings = $this->credentials->settingsFor($projectId, 'yandex_metrika') ?? [];
+        $metric = YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settings['visits_metric'] ?? null);
+
+        if (
+            $metric === YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS
+            && ! $from->isSameDay($to)
+        ) {
+            $total = $this->yandexMetrika->getVisitsPeriodTotal(
+                $projectId,
+                YandexMetrikaReportsSync::VISITS_SEARCH_ENGINES,
+                $from->toDateString(),
+                $to->toDateString(),
+            );
+
+            // Ночной съём обычно до вчера: если окно факта до сегодня - пробуем вчера.
+            if (
+                $total === null
+                && $to->isSameDay(Carbon::today())
+                && $from->lessThan($to)
+            ) {
+                $total = $this->yandexMetrika->getVisitsPeriodTotal(
+                    $projectId,
+                    YandexMetrikaReportsSync::VISITS_SEARCH_ENGINES,
+                    $from->toDateString(),
+                    $to->copy()->subDay()->toDateString(),
+                );
+            }
+
+            return $total;
+        }
+
+        return $this->seoSearchEnginesSum($projectId, $from, $to, 'visits');
     }
 
     /**
@@ -257,7 +307,7 @@ class ProjectKpiFactsService
      */
     public function seoSearchVisits(int $projectId, Carbon $from, Carbon $to): ?int
     {
-        return $this->seoSearchEnginesSum($projectId, $from, $to, 'visits');
+        return $this->seoVisitsForFactWindow($projectId, $from, $to);
     }
 
     /**
@@ -330,6 +380,28 @@ class ProjectKpiFactsService
         foreach ($this->directSummaryGoalsByDayFromRows($settings, $rows) as $day => $conversions) {
             $monthKey = Carbon::parse($day)->startOfMonth()->format('Y-m-01');
             $byMonth[$monthKey] = ($byMonth[$monthKey] ?? 0) + $conversions;
+        }
+
+        if ($byMonth !== []) {
+            return $byMonth;
+        }
+
+        $reports = is_array($settings['reports'] ?? null) ? $settings['reports'] : [];
+        if (! ($reports['goals_direct_summary'] ?? false)) {
+            return [];
+        }
+        if (YandexMetrikaIntegrationSettingsData::resolveGoalsCountSource($settings)
+            !== YandexMetrikaIntegrationSettingsData::GOALS_COUNT_SOURCE_DIRECT_SUMMARY
+        ) {
+            return [];
+        }
+
+        foreach ($rows as $row) {
+            if ($row->getGrain() !== MetrikaStatsGrain::Month->value) {
+                continue;
+            }
+            $monthKey = $row->getMonth()->format('Y-m-01');
+            $byMonth[$monthKey] = ($byMonth[$monthKey] ?? 0) + $row->getConversions();
         }
 
         return $byMonth;
@@ -446,13 +518,16 @@ class ProjectKpiFactsService
             return [];
         }
 
-        $map = [];
+        $dayMap = [];
         foreach ($rows as $row) {
+            if ($row->getGrain() === MetrikaStatsGrain::Month->value) {
+                continue;
+            }
             $day = $row->getMonth()->format('Y-m-d');
-            $map[$day] = ($map[$day] ?? 0) + $row->getConversions();
+            $dayMap[$day] = ($dayMap[$day] ?? 0) + $row->getConversions();
         }
 
-        return $map;
+        return $dayMap;
     }
 
     /**
@@ -481,12 +556,34 @@ class ProjectKpiFactsService
             return null;
         }
 
-        $sum = 0;
+        $daySum = null;
+        $monthSum = null;
         foreach ($rows as $row) {
-            $sum += $column === 'conversions' ? $row->getConversions() : $row->getVisits();
+            $value = $column === 'conversions' ? $row->getConversions() : $row->getVisits();
+            if ($row->getGrain() === MetrikaStatsGrain::Month->value) {
+                $monthSum = ($monthSum ?? 0) + $value;
+
+                continue;
+            }
+            $daySum = ($daySum ?? 0) + $value;
         }
 
-        return $sum;
+        // Есть дневные строки - только они (месячный итог не прибавляем).
+        if ($daySum !== null) {
+            return $daySum;
+        }
+
+        // Только старый месячный итог: для одного дня / недели не подставляем.
+        // Для полного месяца (или Word за месяц) - можно.
+        if ($monthSum === null) {
+            return null;
+        }
+
+        $isFullMonth = $from->isSameMonth($to)
+            && $from->day === 1
+            && $to->isSameDay($to->copy()->endOfMonth()->startOfDay());
+
+        return $isFullMonth ? $monthSum : null;
     }
 
     private function toRange(Carbon $from, Carbon $to): DateTimeRange

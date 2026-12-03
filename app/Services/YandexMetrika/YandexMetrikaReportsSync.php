@@ -9,6 +9,7 @@ use App\Repositories\IntegrationRepository;
 use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
 use App\Services\YandexMetrikaService;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Src\Domain\YandexMetrika\YandexMetrikaRepositoryInterface;
 use Throwable;
@@ -394,6 +395,97 @@ class YandexMetrikaReportsSync
         foreach ($rows as $row) {
             $this->repository->upsertSearchEnginesVisits($projectId, $row['search_engine'], $row['month'], $row['value']);
         }
+
+        if ($visitsMetric !== YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS) {
+            return;
+        }
+
+        $this->saveSearchEnginesUsersPeriodTotals(
+            $projectId,
+            $from,
+            $to,
+            $filters,
+            $dataMode,
+            $attributionModel,
+            $timezone,
+            $counterTimezone,
+            $searchEnginesAll,
+            $searchEngineIds,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $filters
+     * @param  list<string>  $searchEngineIds
+     */
+    private function saveSearchEnginesUsersPeriodTotals(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        ?array $filters,
+        string $dataMode,
+        string $attributionModel,
+        ?string $timezone,
+        ?string $counterTimezone,
+        bool $searchEnginesAll,
+        array $searchEngineIds,
+    ): void {
+        $periods = [];
+
+        $monthCursor = $from->copy()->startOfMonth();
+        $monthEnd = $to->copy()->startOfMonth();
+        while ($monthCursor->lessThanOrEqualTo($monthEnd)) {
+            $periodFrom = $monthCursor->copy()->max($from)->startOfDay();
+            $periodTo = $monthCursor->copy()->endOfMonth()->startOfDay()->min($to);
+            if ($periodFrom->lessThanOrEqualTo($periodTo)) {
+                $periods[] = [$periodFrom->copy(), $periodTo->copy()];
+            }
+            $monthCursor->addMonth();
+        }
+
+        $weekCursor = $from->copy()->startOfWeek(Carbon::MONDAY);
+        $lastWeek = $to->copy()->startOfWeek(Carbon::MONDAY);
+        while ($weekCursor->lessThanOrEqualTo($lastWeek)) {
+            $periodFrom = $weekCursor->copy()->max($from)->startOfDay();
+            $periodTo = $weekCursor->copy()->endOfWeek(Carbon::SUNDAY)->startOfDay()->min($to);
+            if ($periodFrom->lessThanOrEqualTo($periodTo) && ! $periodFrom->isSameDay($periodTo)) {
+                $periods[] = [$periodFrom->copy(), $periodTo->copy()];
+            }
+            $weekCursor->addWeek();
+        }
+
+        if (! $from->isSameDay($to)) {
+            $periods[] = [$from->copy()->startOfDay(), $to->copy()->startOfDay()];
+        }
+
+        $seen = [];
+        foreach ($periods as [$periodFrom, $periodTo]) {
+            $key = $periodFrom->toDateString().'|'.$periodTo->toDateString();
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+
+            $value = $this->metrikaService->fetchSearchEnginesUsersPeriodTotal(
+                $periodFrom,
+                $periodTo,
+                $filters,
+                $dataMode,
+                $attributionModel,
+                $timezone,
+                $counterTimezone,
+                $searchEnginesAll,
+                $searchEngineIds,
+            );
+
+            $this->repository->upsertVisitsPeriodTotal(
+                $projectId,
+                self::VISITS_SEARCH_ENGINES,
+                $periodFrom->toDateString(),
+                $periodTo->toDateString(),
+                $value,
+            );
+        }
     }
 
     /**
@@ -432,34 +524,33 @@ class YandexMetrikaReportsSync
         ?string $timezone,
         ?string $counterTimezone,
     ): void {
-        $this->repository->deleteGoalDirectSummaryInRange(
-            $projectId,
-            $from->toDateString(),
-            $to->toDateString(),
-        );
-
-        $this->repository->upsertGoalDirectSummary(
-            $projectId,
-            $this->mapGoalRows($this->metrikaService->fetchDirectSummaryGoalsStats(
+        // Сначала оба ответа Метрики. Ошибка API не должна стирать уже сохранённые цифры.
+        $summaryRows = $this->mapGoalRows($this->metrikaService->fetchDirectSummaryGoalsStats(
+            $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
+        ));
+        $campaignRows = array_map(
+            fn (array $row) => [
+                'goal_name' => $row['goal_name'],
+                'campaign_id' => $row['campaign_id'],
+                'campaign_name' => $row['campaign_name'],
+                'month' => $row['month'],
+                'conversions' => $row['value'],
+            ],
+            $this->metrikaService->fetchDirectSummaryGoalsByCampaignStats(
                 $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
-            )),
-        );
-
-        $this->repository->upsertGoalDirectCampaigns(
-            $projectId,
-            array_map(
-                fn (array $row) => [
-                    'goal_name' => $row['goal_name'],
-                    'campaign_id' => $row['campaign_id'],
-                    'campaign_name' => $row['campaign_name'],
-                    'month' => $row['month'],
-                    'conversions' => $row['value'],
-                ],
-                $this->metrikaService->fetchDirectSummaryGoalsByCampaignStats(
-                    $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
-                ),
             ),
         );
+
+        DB::transaction(function () use ($projectId, $from, $to, $summaryRows, $campaignRows): void {
+            $this->repository->deleteGoalDirectSummaryInRange(
+                $projectId,
+                $from->toDateString(),
+                $to->toDateString(),
+            );
+
+            $this->repository->upsertGoalDirectSummary($projectId, $summaryRows);
+            $this->repository->upsertGoalDirectCampaigns($projectId, $campaignRows);
+        });
     }
 
     /**

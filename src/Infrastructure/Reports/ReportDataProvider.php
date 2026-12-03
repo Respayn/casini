@@ -4,6 +4,7 @@ namespace Src\Infrastructure\Reports;
 
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
 use App\Data\ProjectUtmMappingData;
+use App\Enums\MetrikaStatsGrain;
 use App\Enums\UtmType;
 use App\Repositories\Interfaces\ProjectUtmMappingRepositoryInterface;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
@@ -381,8 +382,30 @@ class ReportDataProvider implements ReportDataProviderInterface
             $planVisits = $this->projectPlanValueRepository->sumByCode($projectId, 'visits', $period);
             $planByMonth = $this->planVisitsByMonth($projectId, $period);
         });
-        $builder->values(YandexMetrikaSearchVisits::tagValues($searchEnginesStats, $planVisits));
+        $searchVisitTags = YandexMetrikaSearchVisits::tagValues($searchEnginesStats, $planVisits);
         $visitsByEngine = $this->searchVisitsByEngineAndMonth($searchEnginesStats);
+        $settingsForVisits = $this->integrationProjectCredentials->settingsFor($projectId, 'yandex_metrika') ?? [];
+        $useUniqueUsers = YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settingsForVisits['visits_metric'] ?? null)
+            === YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS;
+
+        if ($useUniqueUsers && $period->start !== null && $period->end !== null) {
+            $uniqueFact = $this->projectKpiFacts->seoVisitsForFactWindow(
+                $projectId,
+                Carbon::parse($period->start->format('Y-m-d'))->startOfDay(),
+                Carbon::parse($period->end->format('Y-m-d'))->startOfDay(),
+            );
+            $factLabel = $uniqueFact === null ? '' : (string) $uniqueFact;
+            $searchVisitTags['ym.search_visits.total'] = $factLabel;
+            $searchVisitTags['ym.search_visits.fact'] = $factLabel;
+            $searchVisitTags['ym.search_visits.performance'] = $uniqueFact === null
+                ? ''
+                : YandexMetrikaSearchVisits::performancePercent($uniqueFact, $planVisits);
+
+            $uniqueByMonth = $this->uniqueSearchVisitsByMonth($projectId, $period);
+            $visitsByEngine['total'] = $uniqueByMonth;
+        }
+
+        $builder->values($searchVisitTags);
         $periodSeries['ym.search_visits.yandex'] = $buckets->seriesFromMonthly($visitsByEngine['yandex'], '0', true);
         $periodSeries['ym.search_visits.google'] = $buckets->seriesFromMonthly($visitsByEngine['google'], '0', true);
         $periodSeries['ym.search_visits.other'] = $buckets->seriesFromMonthly($visitsByEngine['other'], '0', true);
@@ -909,7 +932,19 @@ class ReportDataProvider implements ReportDataProviderInterface
             'total' => [],
         ];
 
+        $hasDay = false;
         foreach ($stats as $item) {
+            if ($item->getGrain() === MetrikaStatsGrain::Day->value) {
+                $hasDay = true;
+                break;
+            }
+        }
+
+        foreach ($stats as $item) {
+            if ($hasDay && $item->getGrain() === MetrikaStatsGrain::Month->value) {
+                continue;
+            }
+
             $visits = $item->getVisits();
             if ($visits <= 0) {
                 continue;
@@ -923,6 +958,40 @@ class ReportDataProvider implements ReportDataProviderInterface
             };
             $result[$engine][$month] = ($result[$engine][$month] ?? 0) + $visits;
             $result['total'][$month] = ($result['total'][$month] ?? 0) + $visits;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Уникальные посетители по календарным месяцам периода (не сумма дней).
+     *
+     * @return array<string, int>
+     */
+    private function uniqueSearchVisitsByMonth(int $projectId, DateTimeRange $period): array
+    {
+        if ($period->start === null || $period->end === null) {
+            return [];
+        }
+
+        $result = [];
+        $current = Carbon::parse($period->start->format('Y-m-d'))->startOfMonth();
+        $end = Carbon::parse($period->end->format('Y-m-d'))->startOfMonth();
+        $periodFrom = Carbon::parse($period->start->format('Y-m-d'))->startOfDay();
+        $periodTo = Carbon::parse($period->end->format('Y-m-d'))->startOfDay();
+
+        while ($current->lessThanOrEqualTo($end)) {
+            $monthFrom = $current->copy()->startOfMonth();
+            $monthTo = $current->copy()->endOfMonth()->startOfDay();
+            $from = $monthFrom->greaterThan($periodFrom) ? $monthFrom : $periodFrom;
+            $to = $monthTo->lessThan($periodTo) ? $monthTo : $periodTo;
+
+            $value = $this->projectKpiFacts->seoVisitsForFactWindow($projectId, $from, $to);
+            if ($value !== null) {
+                $result[$current->format('Y-m')] = $value;
+            }
+
+            $current->addMonth();
         }
 
         return $result;

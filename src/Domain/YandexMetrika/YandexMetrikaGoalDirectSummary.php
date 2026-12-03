@@ -14,6 +14,7 @@ class YandexMetrikaGoalDirectSummary
         private int $projectId,
         private string $goalName,
         private DateTimeImmutable $month,
+        private string $grain,
         private int $conversions
     ) {}
 
@@ -24,6 +25,7 @@ class YandexMetrikaGoalDirectSummary
             $data['project_id'],
             $data['goal_name'],
             MetrikaMonth::fromMixed($data['month']),
+            (string) ($data['grain'] ?? 'day'),
             (int) $data['conversions']
         );
     }
@@ -46,6 +48,11 @@ class YandexMetrikaGoalDirectSummary
     public function getMonth(): DateTimeImmutable
     {
         return $this->month;
+    }
+
+    public function getGrain(): string
+    {
+        return $this->grain;
     }
 
     public function getConversions(): int

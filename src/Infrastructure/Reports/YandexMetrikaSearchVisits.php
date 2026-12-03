@@ -2,6 +2,7 @@
 
 namespace Src\Infrastructure\Reports;
 
+use App\Enums\MetrikaStatsGrain;
 use Src\Domain\YandexMetrika\YandexMetrikaSearchEnginesStats;
 
 final class YandexMetrikaSearchVisits
@@ -9,17 +10,30 @@ final class YandexMetrikaSearchVisits
     /**
      * Сумма переходов из отчёта «Поисковые системы» за период.
      * Нулевые visits (строки целей в той же таблице) в сумму не входят.
+     * Есть дневные строки - только они; иначе старый месячный grain=month.
      *
      * @param  list<YandexMetrikaSearchEnginesStats>  $stats
      * @return array{yandex: int, google: int, other: int, total: int}
      */
     public static function totals(array $stats): array
     {
+        $hasDay = false;
+        foreach ($stats as $item) {
+            if ($item->getGrain() === MetrikaStatsGrain::Day->value) {
+                $hasDay = true;
+                break;
+            }
+        }
+
         $yandex = 0;
         $google = 0;
         $other = 0;
 
         foreach ($stats as $item) {
+            if ($hasDay && $item->getGrain() === MetrikaStatsGrain::Month->value) {
+                continue;
+            }
+
             $visits = $item->getVisits();
             if ($visits <= 0) {
                 continue;

@@ -452,6 +452,62 @@ class YandexMetrikaService
     }
 
     /**
+     * Уникальные посетители «Поисковые системы» за весь период одним числом (не сумма дней).
+     *
+     * @param  array{entry_page?: ?string, last_search_phrase?: ?string, geo?: ?string}|null  $filters
+     * @param  list<string>  $searchEngineIds
+     */
+    public function fetchSearchEnginesUsersPeriodTotal(
+        Carbon $dateFrom,
+        Carbon $dateTo,
+        ?array $filters = null,
+        string $dataMode = YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
+        string $attributionModel = YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL,
+        ?string $timezone = null,
+        ?string $counterTimezone = null,
+        bool $searchEnginesAll = true,
+        array $searchEngineIds = []
+    ): int {
+        if ($dateFrom->isAfter($dateTo)) {
+            throw new \InvalidArgumentException('Start date must be before end date');
+        }
+
+        try {
+            $params = [
+                'date1' => $dateFrom->format('Y-m-d'),
+                'date2' => $dateTo->format('Y-m-d'),
+                'metrics' => 'ym:s:users',
+                'limit' => 1,
+            ];
+
+            $searchEngineFilter = SearchEnginesDisplayList::buildSearchEngineRootFilter(
+                $searchEnginesAll,
+                YandexMetrikaIntegrationSettingsData::normalizeSearchEngineIds($searchEngineIds)
+            );
+            if ($searchEngineFilter !== null) {
+                $params['filters'] = $searchEngineFilter;
+            }
+
+            $params = $this->applyReportFilters($params, $filters, $dataMode);
+            $params = $this->applyReportAttribution($params, $attributionModel);
+            $params = $this->applyReportTimezone($params, $timezone, $dateFrom, $counterTimezone);
+
+            $response = $this->getClient()->getVisitsReport($params);
+            $totals = is_array($response['totals'] ?? null) ? $response['totals'] : [];
+
+            return (int) ($totals[0] ?? 0);
+        } catch (\InvalidArgumentException $e) {
+            throw $e;
+        } catch (\Exception $e) {
+            $this->logError(__METHOD__, $e, [
+                'start' => $dateFrom->toDateString(),
+                'end' => $dateTo->toDateString(),
+            ]);
+            throw new \Exception('Failed to get search engines users period total', 0, $e);
+        }
+    }
+
+    /**
      * @param  array<string, mixed>  $settings
      */
     public function countSearchQueriesVisitsForDate(array $settings, Carbon $date): int

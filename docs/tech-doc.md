@@ -102,6 +102,8 @@ Seeder копирует read/edit/full с `system settings` на три новы
 
 **Удаление клиента:** галочка «Полный доступ» у продукта «Клиенты и клиенто-проекты» доступна ролям (не locked; дочерние «свои» / «все» по-прежнему locked). С правом `full clients and projects` в модалке редактирования клиента в `titleActions` кнопка «Удалить клиента». При создании кнопки нет. Если у клиента есть клиенто-проекты (`projects.client_id`) — удаление не выполняется, в модалке `x-feedback.notice` error: «Нельзя удалить клиента: у него есть клиенто-проекты.» Если есть платежи (`payments.client_id`, в т.ч. soft-deleted) — «Нельзя удалить клиента: у него есть платежи.» Если на клиента ссылаются отчёты — «Нельзя удалить клиента: на него ссылаются отчеты.» Успех: `ClientRepository::deleteById`, модалка закрывается, событие `client-saved` обновляет список.
 
+**Удаление клиенто-проекта:** с правом `full clients and projects` на форме редактирования (`client-project-form`, сохранённый проект) справа от заголовка кнопка «Удалить клиенто-проект» с иконкой корзины. На «Добавление» кнопки нет. Перед удалением - модалка подтверждения. Id берётся из `#[Locked] $editingProjectId`; повторно проверяются право full и доступ к проекту (`SidebarProjectAccess`). Если есть отчёты (`reports.project_id`) - удаление не выполняется, на форме `x-feedback.notice` error: «Нельзя удалить клиенто-проект: на него ссылаются отчеты.» Иначе в транзакции: `integrations()->detach()` (`integration_project`), удаление сырых лидов Callibri (`callibri_leads`), затем `Project::delete()` (дневные данные с `cascadeOnDelete` уходят сами). При отказе БД из-за другой связи - «Нельзя удалить клиенто-проект: на него ссылаются другие данные.» (без слова «отчеты»), без падения экрана. Успех: редирект в список клиенто-проектов. Регрессию удаления (с отчётом остаётся; без отчёта уходят проект, `integration_project`, `callibri_leads`) прогонять на MariaDB/MySQL: `tests/Feature/SystemSettings/ClientProjectDeletePermissionsTest.php`. Локальный SQLite для этого не подходит (миграции падают).
+
 **ID Битрикс24:** `users.bitrix24_id` (unsigned bigint, nullable, unique). Валидация в `UserForm`: `nullable|integer|min:1|unique`; пустая строка сохраняется как `NULL` (`UserRepository::normalizeBitrix24Id`). По этому номеру съём часов из задач Битрикс24 сопоставляет исполнителя с пользователем Касини. `megaplan_id` форма больше не передаёт, поэтому `updateWithRate` не трогает сохранённые значения.
 
 **Продукты и права:** `read` открывает страницу; `edit|full` — изменение. Без edit UI в режиме read-only: кнопки, ссылки, чекбоксы и переключатели disabled, при наведении — `permissions.denied` (`field-guard` / Alpine-тултип). `save()` без edit бросает `UnauthorizedException`.
@@ -161,7 +163,7 @@ Seeder копирует read/edit/full с `system settings` на три новы
 
 «Округлять копейки?» - только Каналы и Статистика, шестерёнка «Настроить отчет». По умолчанию «Да»: суммы на экране в целых рублях через `App\Helpers\MoneyDisplay::currency()`. «Нет» - две цифры после запятой. Считаем и храним как раньше; меняется только показ. Проценты, штуки и часы переключатель не трогает. После «Применить изменения для всех» значение пишется в `agency_report_view_settings` (поле `round_kopecks`) и в сессию `shared_product_filters.round_kopecks`; видят все сотрудники агентства. Пока в таблице нет записи - по умолчанию «Да».
 
-Группировка (`none` / `clients` / `project_type`) общая для Каналов, Статистики, Планирования и Отчётов. Кнопка в шестерёнке «Применить изменения для всех» пишет группировку в `agency_report_view_settings` и в сессию `shared_product_filters.grouping`. При открытии экрана запись агентства кладётся в сессию (`AgencyReportViewSettingsService::syncSessionFromAgency`). Пока записи нет - как раньше: сессия и значение экрана. На Каналах и Статистике группировка по-прежнему уходит и в настройки пользователя; при загрузке общая запись агентства важнее. Отдельные ключи `planning_report_grouping` и `reports_list_grouping` не используются.
+Группировка (`none` / `clients` / `project_type`) общая для Каналов, Статистики, Планирования и Отчётов. Кнопка в шестерёнке «Применить изменения для всех» пишет группировку в `agency_report_view_settings` и в сессию `shared_product_filters.grouping`. При открытии экрана запись агентства кладётся в сессию (`AgencyReportViewSettingsService::syncSessionFromAgency`). Пока записи нет - как раньше: сессия и значение экрана. На Каналах и Статистике группировка по-прежнему уходит и в настройки пользователя; при загрузке общая запись агентства важнее. Отдельные ключи `planning_report_grouping` и `reports_list_grouping` не используются. `AgencyReportViewSettingsService::save` читает, сливает и пишет JSON в одной транзакции с `lockForUpdate` на строку `agencies` (агентство есть до первой записи настроек), чтобы параллельные сохранения группировки и округления не затирали друг друга и не ломались на unique `agency_id`.
 
 При активной группировке отдельной белой строки-шапки группы нет: стрелка и название группы стоят в первой ячейке строки «Итого» (`x-report.group-toggle-cell`). Колонка группировки («Клиент» или «Тип клиенто-проекта» / в Отчётах `channel`) всегда первая и видимая; в «Настроить столбцы» сверху, без ручки и с заблокированной галочкой. Сохранённый порядок остальных колонок не затирается: после «Без группировки» таблица возвращается к настройке пользователя. Строки группы скрываются классом `report-group-data-row-collapsed` (`visibility: collapse`), а не `x-show`/`display: none`: ширина колонок не прыгает при раскрытии.
 
@@ -652,7 +654,8 @@ Callibri отдаёт каждое обращение с временем в UTC
 Ночью отчёт снимает collector `yandex_metrika` (раздел «Ночной съём интеграций»). Ручной запуск по всем проектам: команда `metrika:sync goals_direct_summary`:
 
 - условия: `is_enabled`, `reports.goals_direct_summary`, токен, счётчик, цели, `sync_enabled_at`;
-- стратегия: перед записью удалить строки в диапазоне, затем upsert по unique `(project_id, goal_name, month)` в `yandex_metrika_goal_direct_summary` (колонка `month` = календарный день);
+- стратегия: сначала оба ответа API (`fetchDirectSummaryGoalsStats` и `fetchDirectSummaryGoalsByCampaignStats`); ошибка API **не** трогает БД; при успехе (в том числе пустом) одна транзакция: удалить дневные строки (`grain=day`) в диапазоне, затем upsert сводки и кампаний;
+- unique сводки: `(project_id, goal_name, month, grain)`; колонка `month` = календарный день; `grain` = `day` (новые) или `month` (старые месячные итоги);
 - дополнительно: разрез по кампании Директа (`ym:s:goal` + `ym:s:<attribution>DirectClickOrder`) → `yandex_metrika_goal_direct_campaigns` для таблицы «Статистика по обращениям» в Word-отчёте (по-прежнему по месяцам).
 
 ## Интеграция Яндекс Метрики (этап 3.5: переходы «Поисковые системы»)
@@ -697,7 +700,19 @@ Callibri отдаёт каждое обращение с временем в UTC
 
 ### БД
 
-Колонка `yandex_metrika_search_engines_stats.search_engine` — `VARCHAR(255)`. Goals-синк по-прежнему пишет в `conversions` с ключами `yandex`/`google`/`other`. Visits-синк пишет в `visits` через `upsertSearchEnginesVisits` с root-ID (не затирает `conversions`).
+Колонка `yandex_metrika_search_engines_stats.search_engine` — `VARCHAR(255)`. Goals-синк по-прежнему пишет в `conversions` с ключами `yandex`/`google`/`other`. Visits-синк пишет в `visits` через `upsertSearchEnginesVisits` с root-ID (не затирает `conversions`). Unique: `(project_id, search_engine, month, grain)`.
+
+`grain`: `day` - дневная строка (новый съём); `month` - старый месячный итог (дата обычно 1-е число). Миграция одноразово помечает: если в группе за месяц только строка на 1-е - это `month`, иначе `day`. Итог месяца и день 1-го могут лежать рядом.
+
+Таблица `yandex_metrika_visits_period_totals`: уникальные посетители за точный `period_from`…`period_to` (неделя, месяц, снимаемый диапазон). Пишется только при `visits_metric=users`.
+
+### Чтение факта (Статистика / Word)
+
+`ProjectKpiFactsService::seoVisitsForFactWindow`:
+
+- «Визиты» - сумма дневных строк (`grain=day`); месячный `grain=month` не складывается с днями; если дневных нет - месячный итог только для полного календарного месяца;
+- «Посетители» и окно больше одного дня - значение из `yandex_metrika_visits_period_totals` по точному from/to (если факт до сегодня, а съём до вчера - пробуем to=вчера); суммы дней **не** подставляем;
+- один день - дневная строка как обычно.
 
 ### Ночной съём
 
@@ -705,7 +720,14 @@ Callibri отдаёт каждое обращение с временем в UTC
 
 - условия: `is_enabled`, `reports.visits_search_engines`, токен, счётчик, `sync_enabled_at`;
 - период: ночью с 1-го числа месяца вчерашней даты по вчера (не раньше месяца `sync_enabled_at`); ручная команда: с начала месяца `sync_enabled_at` по сегодня;
-- перед записью обнулить `visits` в диапазоне, затем upsert по `(project_id, search_engine, month)` где `month` = день.
+- перед записью обнулить `visits` только у `grain=day` в диапазоне, затем upsert дневных строк;
+- при `users`: дополнительно `fetchSearchEnginesUsersPeriodTotal` за каждый пересекающийся календарный месяц, каждую неделю (если больше одного дня) и за весь снимаемый период → `upsertVisitsPeriodTotal`.
+
+### Порядок перед выпуском (пересъём старых данных)
+
+1. Накатить миграцию `2026_11_29_220000_add_grain_and_metrika_visits_period_totals` (проставит `grain` у старых строк).
+2. Для проектов с «Посетители» / дневным SEO: `php artisan metrika:sync visits_search_engines` (и при необходимости `goals_direct_summary`) за нужный период - появятся дневные строки и period totals.
+3. До пересъёма месячный `grain=month` виден только в ячейке полного месяца.
 
 Теги шаблона (цифры, без похода в API): `{{ym.search_visits.yandex}}` / `{{ym.search_visits.google}}` / `{{ym.search_visits.other}}` / `{{ym.search_visits.total}}`. Сумма колонки `visits` за период отчёта (`YandexMetrikaSearchVisits`): `yandex`, `google`, остальные root-ID в `other`, нулевые строки не входят, нет данных → `0`. Блок план/факт/выполнение: `{{ym.search_visits.plan}}` (сумма планов `visits` из Планирования за месяцы периода, нет плана → `0`), `{{ym.search_visits.fact}}` (тот же итог, что `total`, уже с фильтрами съёма), `{{ym.search_visits.performance}}` (факт / план × 100, знак `%` в значении; нет плана или план 0 → пусто). Месяц в шапке таблицы: `{{period_month}}`. Живая таблица план/факт `{{ym.table.visits_search_systems}}` остаётся.
 

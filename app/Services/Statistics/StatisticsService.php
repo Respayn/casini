@@ -285,6 +285,7 @@ class StatisticsService
                     $topPercentsByProject[$project->id] ?? [],
                     $visitsByProject[$project->id] ?? [],
                     $conversionsByProject[$project->id] ?? [],
+                    (int) $project->id,
                 )
             ));
             $rows->push($row);
@@ -390,6 +391,7 @@ class StatisticsService
                     $topPercentsByProject[$project->id] ?? [],
                     $visitsByProject[$project->id] ?? [],
                     $conversionsByProject[$project->id] ?? [],
+                    (int) $project->id,
                 )
             ));
 
@@ -483,6 +485,7 @@ class StatisticsService
                     $topPercentsByProject[$project->id] ?? [],
                     $visitsByProject[$project->id] ?? [],
                     $conversionsByProject[$project->id] ?? [],
+                    (int) $project->id,
                 );
 
                 $row->data = new Collection(array_merge(
@@ -523,6 +526,7 @@ class StatisticsService
                         $topPercentsByProject[$project->id] ?? [],
                         $visitsByProject[$project->id] ?? [],
                         $conversionsByProject[$project->id] ?? [],
+                        (int) $project->id,
                     )
                 ));
 
@@ -612,6 +616,7 @@ class StatisticsService
                     $topPercentsByProject[$project->id] ?? [],
                     $visitsByProject[$project->id] ?? [],
                     $conversionsByProject[$project->id] ?? [],
+                    (int) $project->id,
                 );
 
                 $row->data = new Collection(array_merge(
@@ -652,6 +657,7 @@ class StatisticsService
                         $topPercentsByProject[$project->id] ?? [],
                         $visitsByProject[$project->id] ?? [],
                         $conversionsByProject[$project->id] ?? [],
+                        (int) $project->id,
                     )
                 ));
 
@@ -743,6 +749,7 @@ class StatisticsService
                     $topPercentsByProject[$project->id] ?? [],
                     $visitsByProject[$project->id] ?? [],
                     $conversionsByProject[$project->id] ?? [],
+                    (int) $project->id,
                 )
             ));
 
@@ -860,6 +867,7 @@ class StatisticsService
         array $topPercentsByDay = [],
         array $visitsByDay = [],
         array $conversionsByDay = [],
+        ?int $projectId = null,
     ): array {
         $parameters = $this->projectPlanService->getKpiParametersSchemaForStatistics($projectType, $kpi);
         $budgetIndex = $this->resolveAdvertisingBudgetParameterIndex($projectType, $kpi);
@@ -908,7 +916,9 @@ class StatisticsService
                 $leadsFact = $leadsIndex === null
                     ? null
                     : $this->sumLeadCountsForRange($leadsByDay, $factFrom, $factTo);
-                $visitsFact = $this->sumLeadCountsForRange($visitsByDay, $factFrom, $factTo);
+                $visitsFact = $projectId !== null && $projectType === ProjectType::SEO_PROMOTION
+                    ? $this->projectKpiFacts->seoVisitsForFactWindow($projectId, $factFrom, $factTo)
+                    : $this->sumLeadCountsForRange($visitsByDay, $factFrom, $factTo);
                 $conversionsFact = $this->sumLeadCountsForRange($conversionsByDay, $factFrom, $factTo);
                 $topPercentFact = $this->averageTopPercentForRange($topPercentsByDay, $factFrom, $factTo);
             }

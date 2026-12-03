@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Repositories\AgencyReportViewSettingsRepository;
 use App\Support\SharedProductFilters;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Общие настройки «Настроить отчет» на агентство: группировка и округление копеек.
@@ -55,6 +56,8 @@ class AgencyReportViewSettingsService
 
     /**
      * Сохранить частичные поля, остальное из уже сохранённого не затирать.
+     * Блокируем строку агентства, чтобы параллельные сохранения (группировка и округление)
+     * не затирали друг друга и не ломались на unique agency_id при первом insert.
      */
     public function save(?string $grouping = null, ?bool $roundKopecks = null, ?int $agencyId = null): void
     {
@@ -67,16 +70,23 @@ class AgencyReportViewSettingsService
             return;
         }
 
-        $current = $this->repository->get($agencyId) ?? [];
+        DB::transaction(function () use ($agencyId, $grouping, $roundKopecks): void {
+            DB::table('agencies')
+                ->where('id', $agencyId)
+                ->lockForUpdate()
+                ->first();
 
-        if ($grouping !== null) {
-            $current['grouping'] = SharedProductFilters::normalizeGrouping($grouping);
-        }
+            $current = $this->repository->get($agencyId) ?? [];
 
-        if ($roundKopecks !== null) {
-            $current['round_kopecks'] = $roundKopecks;
-        }
+            if ($grouping !== null) {
+                $current['grouping'] = SharedProductFilters::normalizeGrouping($grouping);
+            }
 
-        $this->repository->save($agencyId, $current);
+            if ($roundKopecks !== null) {
+                $current['round_kopecks'] = $roundKopecks;
+            }
+
+            $this->repository->save($agencyId, $current);
+        });
     }
 }
