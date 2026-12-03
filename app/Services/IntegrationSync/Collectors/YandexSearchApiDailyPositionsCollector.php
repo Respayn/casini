@@ -353,7 +353,8 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
 
         $this->incompleteDays->mark($projectId, $dateKey);
 
-        $minWait = max(60, (int) config('services.yandex_search_api.deferred_min_wait_seconds', 300));
+        // Пол 0: в тестах можно выставить 0 и опросить в том же проходе; в проде по умолчанию 300.
+        $minWait = max(0, (int) config('services.yandex_search_api.deferred_min_wait_seconds', 300));
         $ttlHours = max(1, (int) config('services.yandex_search_api.deferred_result_ttl_hours', 12));
         $pollSeconds = max(30, (int) config('services.yandex_search_api.deferred_poll_interval_seconds', 60));
         $windowOpen = $this->searchApiService->isDeferredOrderWindowOpen();
