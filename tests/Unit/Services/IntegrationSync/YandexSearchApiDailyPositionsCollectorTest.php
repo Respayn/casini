@@ -1211,6 +1211,86 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         );
     }
 
+    public function test_backfill_range_skips_incomplete_day_and_recalculates_next(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.deferred_order_window_force_open' => true,
+        ]);
+
+        Agency::query()->orderBy('id')->first()?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один']],
+                ],
+            ],
+        ]);
+
+        $taskIds = app(YandexSearchApiSerpSyncService::class)->syncFromSettings($project->id, [
+            ['code' => 213, 'phrases' => ['фраза один']],
+        ]);
+        $taskId = (int) $taskIds[0];
+        $incompleteDay = '2026-11-29';
+        $completeDay = '2026-11-30';
+
+        YandexSearchApiIncompleteDay::query()->create([
+            'project_id' => $project->id,
+            'date' => $incompleteDay,
+        ]);
+        YandexSearchApiDailyTopPercent::upsertDaily($project->id, $incompleteDay, 40.0, 5);
+
+        SerpPosition::query()->create([
+            'serp_task_id' => $taskId,
+            'check_date' => $completeDay,
+            'position' => 2,
+            'url' => 'https://example.com',
+        ]);
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->never();
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->never();
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        Carbon::setTestNow(Carbon::parse('2026-12-02 08:00:00', 'UTC'));
+        $result = app(YandexSearchApiDailyPositionsCollector::class)->collectRange(
+            $project->id,
+            Carbon::parse($incompleteDay, 'UTC'),
+            Carbon::parse($completeDay, 'UTC'),
+        );
+
+        $this->assertTrue($result->ok);
+
+        $kept = YandexSearchApiDailyTopPercent::query()
+            ->where('project_id', $project->id)
+            ->whereDate('date', $incompleteDay)
+            ->first();
+        $this->assertNotNull($kept);
+        $this->assertSame(40.0, (float) $kept->top_10_percent);
+        $this->assertSame(5, (int) $kept->phrases_count);
+
+        $recalculated = YandexSearchApiDailyTopPercent::query()
+            ->where('project_id', $project->id)
+            ->whereDate('date', $completeDay)
+            ->first();
+        $this->assertNotNull($recalculated);
+        $this->assertSame(100.0, (float) $recalculated->top_10_percent);
+        $this->assertSame(1, (int) $recalculated->phrases_count);
+    }
+
     public function test_backfill_collect_range_recalculates_top_when_phrases_grew(): void
     {
         config([

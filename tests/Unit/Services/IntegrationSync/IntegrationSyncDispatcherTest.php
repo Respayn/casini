@@ -11,6 +11,7 @@ use App\Jobs\ProcessIntegrationSyncItem;
 use App\Models\Agency;
 use App\Models\Integration;
 use App\Models\IntegrationProject;
+use App\Models\IntegrationSyncItem;
 use App\Models\Project;
 use App\Services\IntegrationSync\Collectors\YandexDirectDailySpendCollector;
 use App\Services\IntegrationSync\IntegrationSyncDispatcher;
@@ -182,6 +183,61 @@ class IntegrationSyncDispatcherTest extends TestCase
             'collector' => 'yandex_search_api_daily_positions',
             'status' => IntegrationSyncItemStatus::Pending->value,
         ]);
+
+        $again = $dispatcher->dispatchSearchApiIfDue($nowUtc);
+        $this->assertSame(0, $again['created']);
+        $this->assertSame(
+            $stats['created'],
+            IntegrationSyncItem::query()
+                ->where('run_id', $run->id)
+                ->where('collector', 'yandex_search_api_daily_positions')
+                ->count()
+        );
+    }
+
+    public function test_dispatch_search_api_marks_missed_window_after_moscow_6am(): void
+    {
+        Bus::fake();
+
+        $agency = Agency::query()->orderBy('id')->first();
+        if ($agency === null) {
+            Agency::factory()->create(['time_zone' => 'Europe/Moscow']);
+        } else {
+            $agency->update(['time_zone' => 'Europe/Moscow']);
+        }
+
+        Project::factory()->create(['is_active' => true]);
+
+        $searchApi = $this->makeStubCollector('yandex_search_api_daily_positions', true);
+        $other = $this->makeStubCollector('callibri_daily_leads', true);
+        $dispatcher = new IntegrationSyncDispatcher([$other, $searchApi]);
+
+        // 00:30 Москвы - общий run без Search API; остальные collectors уже закрыты.
+        $nightUtc = Carbon::parse('2026-08-02 21:30:00', 'UTC');
+        $run = $dispatcher->dispatchIfDue($nightUtc);
+        $this->assertNotNull($run);
+
+        IntegrationSyncItem::query()->where('run_id', $run->id)->update([
+            'status' => IntegrationSyncItemStatus::Done,
+        ]);
+        $run->update([
+            'status' => IntegrationSyncRunStatus::Completed,
+            'finished_at' => now(),
+        ]);
+
+        // 06:10 Москвы - окно заказов закрыто
+        $afterWindow = Carbon::parse('2026-08-03 03:10:00', 'UTC');
+        $stats = $dispatcher->dispatchSearchApiIfDue($afterWindow);
+
+        $this->assertSame(0, $stats['created']);
+        $this->assertGreaterThan(0, $stats['missed']);
+        $this->assertDatabaseHas('integration_sync_items', [
+            'run_id' => $run->id,
+            'collector' => 'yandex_search_api_daily_positions',
+            'status' => IntegrationSyncItemStatus::Failed->value,
+        ]);
+        $run->refresh();
+        $this->assertSame(IntegrationSyncRunStatus::Failed, $run->status);
     }
 
     public function test_candidate_project_ids_skips_inactive_projects(): void

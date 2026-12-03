@@ -167,10 +167,15 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                 $isIncomplete = $this->incompleteDays->isIncomplete($projectId, $dateKey);
                 $hasOpenOrders = $this->deferredOrders->orderedForProjectDate($projectId, $dateKey)->isNotEmpty();
 
-                // Новые заказы - только за вчера/сегодня; уже принятые операции опрашиваем, пока жив TTL.
-                $shouldProcess = ! $dayDone && ($canOrderApi || $isIncomplete || $hasOpenOrders);
+                // Ночные заказы / опрос: вчера-сегодня, открытые операции, incomplete только в collect().
+                // Backfill не заходит в processDeferredDay по одной отметке incomplete - иначе обрывает диапазон.
+                $shouldProcessDeferred = ! $dayDone && (
+                    $canOrderApi
+                    || $hasOpenOrders
+                    || ($isIncomplete && $requireCompleteSnapshot)
+                );
 
-                if ($shouldProcess) {
+                if ($shouldProcessDeferred) {
                     $dayResult = $this->processDeferredDay(
                         $projectId,
                         $taskIds,
@@ -221,6 +226,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
 
                     $this->upsertDailyAggregate($projectId, $dateKey);
                 }
+                // else: backfill + incomplete без открытых заказов - прежний ТОП не трогаем, идём дальше.
             }
 
             $this->forgetDayDoneMarkers($projectId, $dateKeys, $settingsFingerprint);
@@ -553,23 +559,16 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
             ];
         }
 
-        if ($needsSubmit > 0 && $allowNewOrders && ! $windowOpen) {
-            // Окно закрыто, незаказанные фразы останутся на следующую ночь.
-            return [
-                'complete' => false,
-                'defer' => true,
-                'defer_seconds' => $this->secondsUntilNextOrderWindow(),
-                'message' => 'Окно ночных отложенных заказов Search API закрыто. Продолжение следующей ночью.',
-            ];
-        }
-
-        if ($needsSubmit > 0 && ! $allowNewOrders) {
+        if ($needsSubmit > 0) {
+            // Окно закрыто или день уже не заказывается: новых POST не будет - явная ошибка, не defer на 5 мин.
             return [
                 'complete' => false,
                 'defer' => false,
                 'failed' => true,
                 'defer_seconds' => $pollSeconds,
-                'message' => 'Срок снимка Search API истёк, позиции за день не получены.',
+                'message' => $allowNewOrders && ! $windowOpen
+                    ? 'Окно ночных отложенных заказов Search API закрыто. Позиции за день не получены.'
+                    : 'Срок снимка Search API истёк, позиции за день не получены.',
             ];
         }
 
@@ -614,18 +613,6 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
         );
 
         $task->update(['last_check_at' => now()]);
-    }
-
-    private function secondsUntilNextOrderWindow(?Carbon $now = null): int
-    {
-        $moscow = ($now ?? Carbon::now('UTC'))->copy()->timezone(YandexSearchApiService::DEFERRED_ORDER_TIMEZONE);
-        $nextOpen = $moscow->copy()->startOfDay();
-
-        if ((int) $moscow->format('G') >= YandexSearchApiService::DEFERRED_ORDER_WINDOW_END_HOUR) {
-            $nextOpen = $nextOpen->addDay();
-        }
-
-        return max(300, $nextOpen->diffInSeconds($moscow));
     }
 
     private function resolveDeadline(?Carbon $jobDeadline = null): Carbon
