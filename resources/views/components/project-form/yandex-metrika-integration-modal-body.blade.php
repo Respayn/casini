@@ -1600,14 +1600,13 @@
 >
     <x-panel.scroll-panel style="max-height: 500px">
     <x-form.form class="lg:min-w-[580px]">
-        <x-feedback.notice
-            class="mb-4 max-w-[600px]"
-            variant="info"
+        <div
+            class="border-primary break-words rounded-lg border bg-blue-50 p-4 text-sm text-primary-text"
             x-show="!isContextAd() && !isSeoPromotion()"
             x-cloak
         >
             Чтобы выбрать цели и настроить отчёты Яндекс Метрики, сначала укажите «Тип клиенто-проекта» («Контекстная реклама» или «SEO-продвижение») в карточке проекта.
-        </x-feedback.notice>
+        </div>
 
         <div class="border-primary mb-4 break-words rounded-lg border bg-blue-50 p-4 text-sm text-primary-text">
             Чтобы цифры в Касини совпадали с интерфейсом Яндекс Метрики, проверьте, чтобы в
