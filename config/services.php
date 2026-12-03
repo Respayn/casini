@@ -84,6 +84,8 @@ return [
         'max_phrases_per_run' => (int) env('YANDEX_SEARCH_API_MAX_PHRASES', 200),
         // Яндекс: webSearchRequestsPerSecond = 1 на ключ; запас, чтобы два запроса не попали в одну секунду.
         'min_interval_ms' => (int) env('YANDEX_SEARCH_API_MIN_INTERVAL_MS', 1500),
+        // Отдельная квота GET operations/{id}; по умолчанию тот же интервал, что у поиска.
+        'operations_min_interval_ms' => (int) env('YANDEX_SEARCH_API_OPERATIONS_MIN_INTERVAL_MS', 1500),
         // Пауза перед повтором той же фразы после HTTP 429, если нет Retry-After.
         'retry_backoff_ms' => (int) env('YANDEX_SEARCH_API_RETRY_BACKOFF_MS', 3000),
         // Сколько секунд ждать общий замок паузы; 0 - сразу ошибка, если занят.

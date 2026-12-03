@@ -240,14 +240,31 @@ class IntegrationSyncDispatcher
 
     /**
      * Незавершённые Search API задачи с прошлой ночи / ожидания выдачи.
-     * Свежие (уже в delayed job) не трогаем, чтобы не плодить дубликаты.
+     * Свежие (уже в delayed job) не трогаем: порог не меньше min wait / poll.
+     * Зависший Processing (упавший воркер) возвращаем в Pending и ставим снова.
      */
     private function resumePendingSearchApiItems(): int
     {
+        $staleSeconds = max(
+            240,
+            (int) config('services.yandex_search_api.deferred_min_wait_seconds', 300),
+            (int) config('services.yandex_search_api.deferred_poll_interval_seconds', 60),
+        );
+        $stuckProcessingSeconds = max($staleSeconds, 600);
+
+        IntegrationSyncItem::query()
+            ->where('collector', YandexSearchApiDailyPositionsCollector::KEY)
+            ->where('status', IntegrationSyncItemStatus::Processing)
+            ->where('updated_at', '<', now()->subSeconds($stuckProcessingSeconds))
+            ->update([
+                'status' => IntegrationSyncItemStatus::Pending,
+                'updated_at' => now(),
+            ]);
+
         $pending = IntegrationSyncItem::query()
             ->where('collector', YandexSearchApiDailyPositionsCollector::KEY)
             ->where('status', IntegrationSyncItemStatus::Pending)
-            ->where('updated_at', '<', now()->subMinutes(4))
+            ->where('updated_at', '<', now()->subSeconds($staleSeconds))
             ->orderBy('id')
             ->limit(500)
             ->get();

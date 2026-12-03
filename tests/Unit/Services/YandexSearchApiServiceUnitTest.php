@@ -355,4 +355,29 @@ XML;
             Carbon::parse('2026-12-03 06:00:00', 'Europe/Moscow')->utc()
         ));
     }
+
+    #[Test]
+    public function test_fetch_async_throws_rate_limited_after_exhausted_429(): void
+    {
+        config([
+            'services.yandex_search_api.operations_min_interval_ms' => 0,
+            'services.yandex_search_api.retry_backoff_ms' => 0,
+        ]);
+        Cache::forget('yandex_search_api.operations_rate_limit.next_at_ms');
+
+        Http::fake([
+            'operation.test/operations/op-429' => Http::response(['message' => 'quota'], 429),
+        ]);
+
+        $service = new YandexSearchApiService;
+
+        try {
+            $service->fetchAsyncSearchResults('op-429');
+            $this->fail('Ожидался YandexSearchApiRateLimitedException');
+        } catch (YandexSearchApiRateLimitedException $e) {
+            $this->assertStringContainsString('частоту', $e->getMessage());
+        }
+
+        Http::assertSentCount(3);
+    }
 }

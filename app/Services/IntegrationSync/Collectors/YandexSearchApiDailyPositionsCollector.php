@@ -157,8 +157,14 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                 $dateKey = $day->toDateString();
                 $dateKeys[] = $dateKey;
                 $canOrderApi = $day->copy()->startOfDay()->gte($yesterdayLocal);
+                $dayDone = $this->isDayDone($projectId, $dateKey, $settingsFingerprint);
+                $isIncomplete = $this->incompleteDays->isIncomplete($projectId, $dateKey);
+                $hasOpenOrders = $this->deferredOrders->orderedForProjectDate($projectId, $dateKey)->isNotEmpty();
 
-                if ($canOrderApi && ! $this->isDayDone($projectId, $dateKey, $settingsFingerprint)) {
+                // Новые заказы - только за вчера/сегодня; уже принятые операции опрашиваем, пока жив TTL.
+                $shouldProcess = ! $dayDone && ($canOrderApi || $isIncomplete || $hasOpenOrders);
+
+                if ($shouldProcess) {
                     $dayResult = $this->processDeferredDay(
                         $projectId,
                         $taskIds,
@@ -167,7 +173,17 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                         $maxPhrases,
                         $deadline,
                         $settingsFingerprint,
+                        allowNewOrders: $canOrderApi,
                     );
+
+                    if ($dayResult['failed'] ?? false) {
+                        $this->incompleteDays->mark($projectId, $dateKey);
+
+                        return IntegrationSyncResult::failure(
+                            (string) $dayResult['message'],
+                            requeue: false,
+                        );
+                    }
 
                     if ($dayResult['defer']) {
                         $needsDefer = true;
@@ -180,7 +196,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                     } else {
                         $this->incompleteDays->mark($projectId, $dateKey);
                     }
-                } elseif (! $this->incompleteDays->isIncomplete($projectId, $dateKey)) {
+                } elseif (! $isIncomplete) {
                     $this->upsertDailyAggregate($projectId, $dateKey);
                 }
             }
@@ -269,7 +285,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
 
     /**
      * @param  list<int>  $taskIds
-     * @return array{complete: bool, defer: bool, defer_seconds: int, message: string}
+     * @return array{complete: bool, defer: bool, failed?: bool, defer_seconds: int, message: string}
      */
     private function processDeferredDay(
         int $projectId,
@@ -279,6 +295,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
         int $maxPhrases,
         Carbon $deadline,
         string $settingsFingerprint,
+        bool $allowNewOrders = true,
     ): array {
         $tasks = SerpTask::query()
             ->with(['keyword', 'region'])
@@ -411,7 +428,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
 
             $needsSubmit++;
 
-            if (! $windowOpen) {
+            if (! $allowNewOrders || ! $windowOpen) {
                 continue;
             }
 
@@ -505,7 +522,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
             ];
         }
 
-        if ($needsSubmit > 0 && $windowOpen) {
+        if ($needsSubmit > 0 && $allowNewOrders && $windowOpen) {
             return [
                 'complete' => false,
                 'defer' => true,
@@ -514,12 +531,31 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
             ];
         }
 
-        // Окно закрыто, незаказанные фразы останутся на следующую ночь.
+        if ($needsSubmit > 0 && $allowNewOrders && ! $windowOpen) {
+            // Окно закрыто, незаказанные фразы останутся на следующую ночь.
+            return [
+                'complete' => false,
+                'defer' => true,
+                'defer_seconds' => $this->secondsUntilNextOrderWindow(),
+                'message' => 'Окно ночных отложенных заказов Search API закрыто. Продолжение следующей ночью.',
+            ];
+        }
+
+        if ($needsSubmit > 0 && ! $allowNewOrders) {
+            return [
+                'complete' => false,
+                'defer' => false,
+                'failed' => true,
+                'defer_seconds' => $pollSeconds,
+                'message' => 'Срок снимка Search API истёк, позиции за день не получены.',
+            ];
+        }
+
         return [
             'complete' => false,
             'defer' => true,
-            'defer_seconds' => $this->secondsUntilNextOrderWindow(),
-            'message' => 'Окно ночных отложенных заказов Search API закрыто. Продолжение следующей ночью.',
+            'defer_seconds' => $pollSeconds,
+            'message' => $message,
         ];
     }
 

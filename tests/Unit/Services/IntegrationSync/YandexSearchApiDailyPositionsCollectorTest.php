@@ -2,12 +2,14 @@
 
 namespace Tests\Unit\Services\IntegrationSync;
 
+use App\Enums\YandexSearchApiDeferredOrderStatus;
 use App\Models\Agency;
 use App\Models\Integration;
 use App\Models\IntegrationProject;
 use App\Models\Project;
 use App\Models\SerpPosition;
 use App\Models\YandexSearchApiDailyTopPercent;
+use App\Models\YandexSearchApiDeferredOrder;
 use App\Models\YandexSearchApiIncompleteDay;
 use App\Services\IntegrationSync\Collectors\YandexSearchApiDailyPositionsCollector;
 use App\Services\YandexSearchApi\YandexSearchApiAuthException;
@@ -1020,5 +1022,205 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $this->assertTrue($result->deferRetry);
         $this->assertFalse($result->continueManual);
         $this->assertSame(1, SerpPosition::query()->count());
+    }
+
+    public function test_stale_day_still_polls_existing_ordered_operation(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.deferred_min_wait_seconds' => 0,
+            'services.yandex_search_api.deferred_order_window_force_open' => true,
+        ]);
+
+        Agency::query()->orderBy('id')->first()?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один']],
+                ],
+            ],
+        ]);
+
+        $taskIds = app(YandexSearchApiSerpSyncService::class)->syncFromSettings($project->id, [
+            ['code' => 213, 'phrases' => ['фраза один']],
+        ]);
+        $taskId = (int) $taskIds[0];
+        $staleDate = '2026-11-30';
+
+        YandexSearchApiIncompleteDay::query()->create([
+            'project_id' => $project->id,
+            'date' => $staleDate,
+        ]);
+        YandexSearchApiDeferredOrder::query()->create([
+            'project_id' => $project->id,
+            'serp_task_id' => $taskId,
+            'check_date' => $staleDate,
+            'operation_id' => 'op-stale-1',
+            'status' => YandexSearchApiDeferredOrderStatus::Ordered,
+            'ordered_at' => Carbon::parse('2026-11-30 03:00:00', 'UTC'),
+        ]);
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->never();
+        $searchApi->shouldReceive('fetchAsyncSearchResults')
+            ->once()
+            ->with('op-stale-1', Mockery::any())
+            ->andReturn([
+                ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
+            ]);
+        $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        // «Вчера» уже 1 декабря - целевой день старше вчера, новые заказы запрещены.
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        $result = app(YandexSearchApiDailyPositionsCollector::class)->collectRange(
+            $project->id,
+            Carbon::parse($staleDate, 'UTC'),
+            Carbon::parse($staleDate, 'UTC'),
+        );
+
+        $this->assertTrue($result->ok);
+        $this->assertSame(1, SerpPosition::query()->whereDate('check_date', $staleDate)->count());
+        $this->assertFalse(
+            YandexSearchApiIncompleteDay::query()
+                ->where('project_id', $project->id)
+                ->whereDate('date', $staleDate)
+                ->exists()
+        );
+    }
+
+    public function test_stale_day_without_orders_fails_instead_of_false_success(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.deferred_order_window_force_open' => true,
+        ]);
+
+        Agency::query()->orderBy('id')->first()?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один']],
+                ],
+            ],
+        ]);
+
+        YandexSearchApiIncompleteDay::query()->create([
+            'project_id' => $project->id,
+            'date' => '2026-11-30',
+        ]);
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->never();
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->never();
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        $result = app(YandexSearchApiDailyPositionsCollector::class)->collectRange(
+            $project->id,
+            Carbon::parse('2026-11-30', 'UTC'),
+            Carbon::parse('2026-11-30', 'UTC'),
+        );
+
+        $this->assertFalse($result->ok);
+        $this->assertFalse($result->requeue);
+        $this->assertStringContainsString('истёк', (string) $result->error);
+        $this->assertSame(0, SerpPosition::query()->count());
+    }
+
+    public function test_poll_429_keeps_existing_operation_id(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.deferred_min_wait_seconds' => 0,
+            'services.yandex_search_api.deferred_order_window_force_open' => true,
+        ]);
+
+        Agency::query()->orderBy('id')->first()?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один']],
+                ],
+            ],
+        ]);
+
+        $taskIds = app(YandexSearchApiSerpSyncService::class)->syncFromSettings($project->id, [
+            ['code' => 213, 'phrases' => ['фраза один']],
+        ]);
+        $taskId = (int) $taskIds[0];
+        $day = '2026-12-01';
+
+        YandexSearchApiDeferredOrder::query()->create([
+            'project_id' => $project->id,
+            'serp_task_id' => $taskId,
+            'check_date' => $day,
+            'operation_id' => 'op-keep-me',
+            'status' => YandexSearchApiDeferredOrderStatus::Ordered,
+            'ordered_at' => Carbon::parse('2026-12-01 01:00:00', 'UTC'),
+        ]);
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->never();
+        $searchApi->shouldReceive('fetchAsyncSearchResults')
+            ->once()
+            ->andThrow(new YandexSearchApiRateLimitedException('rate limited'));
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        $result = app(YandexSearchApiDailyPositionsCollector::class)->collectRange(
+            $project->id,
+            Carbon::parse($day, 'UTC'),
+            Carbon::parse($day, 'UTC'),
+        );
+
+        $this->assertFalse($result->ok);
+        $this->assertTrue($result->requeue);
+        $order = YandexSearchApiDeferredOrder::query()
+            ->where('serp_task_id', $taskId)
+            ->whereDate('check_date', $day)
+            ->first();
+        $this->assertNotNull($order);
+        $this->assertSame(YandexSearchApiDeferredOrderStatus::Ordered, $order->status);
+        $this->assertSame('op-keep-me', $order->operation_id);
     }
 }

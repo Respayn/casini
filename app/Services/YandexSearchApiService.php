@@ -38,6 +38,10 @@ class YandexSearchApiService
 
     private const RATE_LIMIT_LOCK_KEY = 'yandex_search_api.rate_limit.lock';
 
+    private const OPERATIONS_RATE_LIMIT_CACHE_KEY = 'yandex_search_api.operations_rate_limit.next_at_ms';
+
+    private const OPERATIONS_RATE_LIMIT_LOCK_KEY = 'yandex_search_api.operations_rate_limit.lock';
+
     private const RATE_LIMIT_HUMAN_MESSAGE = 'Яндекс ограничил частоту запросов Search API. Съём продолжится со следующей попытки.';
 
     /** Верхняя граница ожидания по заголовку Retry-After. */
@@ -162,58 +166,95 @@ class YandexSearchApiService
             '/'
         );
         $timeout = (int) config('services.yandex_search_api.timeout', 30);
-        $this->ensureWithinDeadline($deadline);
-        $httpTimeout = $this->httpTimeoutSeconds($timeout, $deadline);
+        $url = $base.'/'.$operationId;
 
-        $response = Http::withHeaders([
-            'Authorization' => 'Api-Key '.$apiKey,
-        ])
-            ->timeout($httpTimeout)
-            ->acceptJson()
-            ->get($base.'/'.$operationId);
-
-        $status = $response->status();
-
-        if ($status === 401 || $status === 403) {
-            throw new YandexSearchApiAuthException(
-                'Yandex Search API: ошибка авторизации HTTP '.$status
+        for ($attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++) {
+            $this->ensureWithinDeadline($deadline);
+            $this->waitForRateLimit(
+                $deadline,
+                self::OPERATIONS_RATE_LIMIT_CACHE_KEY,
+                self::OPERATIONS_RATE_LIMIT_LOCK_KEY,
+                max(0, (int) config(
+                    'services.yandex_search_api.operations_min_interval_ms',
+                    (int) config('services.yandex_search_api.min_interval_ms', 1500)
+                )),
             );
+            $this->ensureWithinDeadline($deadline);
+
+            $httpTimeout = $this->httpTimeoutSeconds($timeout, $deadline);
+
+            $response = Http::withHeaders([
+                'Authorization' => 'Api-Key '.$apiKey,
+            ])
+                ->timeout($httpTimeout)
+                ->acceptJson()
+                ->get($url);
+
+            $status = $response->status();
+
+            if ($status === 429) {
+                $this->deferRateLimitAfterThrottle(
+                    $response,
+                    self::OPERATIONS_RATE_LIMIT_CACHE_KEY,
+                    self::OPERATIONS_RATE_LIMIT_LOCK_KEY,
+                );
+
+                Log::info('Yandex Search API operations rate limited', [
+                    'operation_id' => $operationId,
+                    'attempt' => $attempt,
+                    'body' => Str::limit($response->body(), 500),
+                ]);
+
+                if ($attempt < self::MAX_ATTEMPTS) {
+                    continue;
+                }
+
+                throw new YandexSearchApiRateLimitedException(self::RATE_LIMIT_HUMAN_MESSAGE);
+            }
+
+            if ($status === 401 || $status === 403) {
+                throw new YandexSearchApiAuthException(
+                    'Yandex Search API: ошибка авторизации HTTP '.$status
+                );
+            }
+
+            if ($response->serverError()) {
+                throw new RequestException($response);
+            }
+
+            if (! $response->successful()) {
+                throw new \RuntimeException(
+                    'Yandex Search API operation error HTTP '.$status.': '.Str::limit($response->body(), 200)
+                );
+            }
+
+            $json = $response->json() ?? [];
+            $done = (bool) ($json['done'] ?? false);
+
+            if (! $done) {
+                $pollSeconds = max(30, (int) config('services.yandex_search_api.deferred_poll_interval_seconds', 60));
+
+                throw new YandexSearchApiDeferredPending(
+                    'Отложенный заказ Search API ещё выполняется.',
+                    $pollSeconds,
+                );
+            }
+
+            if (isset($json['error']) && is_array($json['error'])) {
+                $message = (string) ($json['error']['message'] ?? 'Ошибка отложенного заказа Search API');
+
+                throw new \RuntimeException($message);
+            }
+
+            $payload = $json['response'] ?? [];
+            if (! is_array($payload)) {
+                $payload = [];
+            }
+
+            return $this->parseOrganicResults($payload);
         }
 
-        if ($response->serverError()) {
-            throw new RequestException($response);
-        }
-
-        if (! $response->successful()) {
-            throw new \RuntimeException(
-                'Yandex Search API operation error HTTP '.$status.': '.Str::limit($response->body(), 200)
-            );
-        }
-
-        $json = $response->json() ?? [];
-        $done = (bool) ($json['done'] ?? false);
-
-        if (! $done) {
-            $pollSeconds = max(30, (int) config('services.yandex_search_api.deferred_poll_interval_seconds', 60));
-
-            throw new YandexSearchApiDeferredPending(
-                'Отложенный заказ Search API ещё выполняется.',
-                $pollSeconds,
-            );
-        }
-
-        if (isset($json['error']) && is_array($json['error'])) {
-            $message = (string) ($json['error']['message'] ?? 'Ошибка отложенного заказа Search API');
-
-            throw new \RuntimeException($message);
-        }
-
-        $payload = $json['response'] ?? [];
-        if (! is_array($payload)) {
-            $payload = [];
-        }
-
-        return $this->parseOrganicResults($payload);
+        throw new YandexSearchApiRateLimitedException(self::RATE_LIMIT_HUMAN_MESSAGE);
     }
 
     /**
@@ -249,7 +290,12 @@ class YandexSearchApiService
 
         for ($attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++) {
             $this->ensureWithinDeadline($deadline);
-            $this->waitForRateLimit($deadline);
+            $this->waitForRateLimit(
+                $deadline,
+                self::RATE_LIMIT_CACHE_KEY,
+                self::RATE_LIMIT_LOCK_KEY,
+                max(0, (int) config('services.yandex_search_api.min_interval_ms', 1500)),
+            );
             $this->ensureWithinDeadline($deadline);
 
             $httpTimeout = $this->httpTimeoutSeconds($timeout, $deadline);
@@ -263,7 +309,11 @@ class YandexSearchApiService
                 ->post($url, $payload);
 
             if ($response->status() === 429) {
-                $this->deferRateLimitAfterThrottle($response);
+                $this->deferRateLimitAfterThrottle(
+                    $response,
+                    self::RATE_LIMIT_CACHE_KEY,
+                    self::RATE_LIMIT_LOCK_KEY,
+                );
 
                 Log::info('Yandex Search API rate limited', [
                     'phrase' => $phrase,
@@ -321,10 +371,15 @@ class YandexSearchApiService
     /**
      * Общая пауза на ключ: Яндекс пускает 1 запрос в секунду.
      * Замок только на чтение/запись срока; ожидание снаружи, чтобы другой воркер мог записать Retry-After.
+     * Для POST search и GET operations - разные ключи кэша (раздельные квоты).
      */
-    private function waitForRateLimit(?Carbon $deadline = null): void
-    {
-        $intervalMs = max(0, (int) config('services.yandex_search_api.min_interval_ms', 1500));
+    private function waitForRateLimit(
+        ?Carbon $deadline,
+        string $cacheKey,
+        string $lockKey,
+        int $intervalMs,
+    ): void {
+        $intervalMs = max(0, $intervalMs);
         $lockSeconds = max(10, (int) ceil($intervalMs / 1000) + 5);
 
         while (true) {
@@ -333,14 +388,15 @@ class YandexSearchApiService
             $reserved = false;
 
             $this->withRateLimitLock(
+                $lockKey,
                 $lockSeconds,
                 $lockWaitSeconds,
-                function () use ($intervalMs, $deadline, &$waitMs, &$reserved): void {
+                function () use ($cacheKey, $intervalMs, $deadline, &$waitMs, &$reserved): void {
                     $nowMs = (int) floor(microtime(true) * 1000);
-                    $nextAtMs = (int) Cache::get(self::RATE_LIMIT_CACHE_KEY, 0);
+                    $nextAtMs = (int) Cache::get($cacheKey, 0);
 
                     if ($nextAtMs <= $nowMs) {
-                        Cache::put(self::RATE_LIMIT_CACHE_KEY, $nowMs + $intervalMs, now()->addMinutes(5));
+                        Cache::put($cacheKey, $nowMs + $intervalMs, now()->addMinutes(5));
                         $reserved = true;
 
                         return;
@@ -371,11 +427,11 @@ class YandexSearchApiService
     }
 
     /**
-     * После HTTP 429 сдвигаем общую очередь: Retry-After (не дольше 10 с) или retry_backoff_ms.
+     * После HTTP 429 сдвигаем очередь: Retry-After (не дольше 10 с) или retry_backoff_ms.
      *
      * @param  Response  $response
      */
-    private function deferRateLimitAfterThrottle($response): void
+    private function deferRateLimitAfterThrottle($response, string $cacheKey, string $lockKey): void
     {
         $backoffMs = max(0, (int) config('services.yandex_search_api.retry_backoff_ms', 3000));
         $retryAfter = $response->header('Retry-After');
@@ -392,19 +448,23 @@ class YandexSearchApiService
         $lockSeconds = max(10, (int) ceil($backoffMs / 1000) + 5);
         $lockWaitSeconds = max(0, (int) config('services.yandex_search_api.lock_wait_seconds', 10));
 
-        $this->withRateLimitLock($lockSeconds, $lockWaitSeconds, function () use ($backoffMs): void {
+        $this->withRateLimitLock($lockKey, $lockSeconds, $lockWaitSeconds, function () use ($cacheKey, $backoffMs): void {
             $nowMs = (int) floor(microtime(true) * 1000);
-            $nextAtMs = max((int) Cache::get(self::RATE_LIMIT_CACHE_KEY, 0), $nowMs + $backoffMs);
-            Cache::put(self::RATE_LIMIT_CACHE_KEY, $nextAtMs, now()->addMinutes(5));
+            $nextAtMs = max((int) Cache::get($cacheKey, 0), $nowMs + $backoffMs);
+            Cache::put($cacheKey, $nextAtMs, now()->addMinutes(5));
         });
     }
 
-    private function withRateLimitLock(int $lockSeconds, int $lockWaitSeconds, callable $callback): void
-    {
+    private function withRateLimitLock(
+        string $lockKey,
+        int $lockSeconds,
+        int $lockWaitSeconds,
+        callable $callback,
+    ): void {
         $store = Cache::getStore();
 
         if ($store instanceof LockProvider) {
-            Cache::lock(self::RATE_LIMIT_LOCK_KEY, $lockSeconds)->block($lockWaitSeconds, $callback);
+            Cache::lock($lockKey, $lockSeconds)->block($lockWaitSeconds, $callback);
 
             return;
         }
