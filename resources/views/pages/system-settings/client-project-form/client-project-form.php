@@ -846,7 +846,19 @@ class extends Component
         if ($integration?->code === 'yandex_search_api' && ($projectIntegrationData->isEnabled ?? false)) {
             $regions = $projectIntegrationData->settings['regions'] ?? [];
 
-            if (! is_array($regions) || ! PhraseDuplicateHelper::isValidForSave($regions)) {
+            if (! is_array($regions)) {
+                throw ValidationException::withMessages([
+                    'regions' => 'Проверьте регионы и фразы: нужны код региона, непустые фразы без дубликатов.',
+                ]);
+            }
+
+            if (PhraseDuplicateHelper::exceedsPhraseLimit($regions)) {
+                throw ValidationException::withMessages([
+                    'regions' => 'В одном клиенто-проекте не больше 200 фраз.',
+                ]);
+            }
+
+            if (! PhraseDuplicateHelper::isValidForSave($regions)) {
                 throw ValidationException::withMessages([
                     'regions' => 'Проверьте регионы и фразы: нужны код региона, непустые фразы без дубликатов.',
                 ]);

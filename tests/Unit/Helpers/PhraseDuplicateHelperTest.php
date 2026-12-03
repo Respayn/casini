@@ -40,4 +40,32 @@ class PhraseDuplicateHelperTest extends TestCase
         $this->assertFalse(PhraseDuplicateHelper::isValidForSave($invalid));
         $this->assertFalse(PhraseDuplicateHelper::isValidForSave([]));
     }
+
+    #[Test]
+    public function test_counts_non_empty_phrases_across_regions(): void
+    {
+        $regions = [
+            ['code' => 213, 'phrases' => ['болт', '', 'гайка']],
+            ['code' => 54, 'phrases' => ['  ', 'шайба']],
+        ];
+
+        $this->assertSame(3, PhraseDuplicateHelper::countNonEmptyPhrases($regions));
+    }
+
+    #[Test]
+    public function test_exceeds_phrase_limit_uses_config_max(): void
+    {
+        config(['services.yandex_search_api.max_phrases_per_run' => 2]);
+
+        $within = [
+            ['code' => 213, 'phrases' => ['а', 'б']],
+        ];
+        $over = [
+            ['code' => 213, 'phrases' => ['а', 'б', 'в']],
+        ];
+
+        $this->assertFalse(PhraseDuplicateHelper::exceedsPhraseLimit($within));
+        $this->assertTrue(PhraseDuplicateHelper::exceedsPhraseLimit($over));
+        $this->assertFalse(PhraseDuplicateHelper::exceedsPhraseLimit($over, 3));
+    }
 }

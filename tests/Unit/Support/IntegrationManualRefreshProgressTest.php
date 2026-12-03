@@ -3,6 +3,7 @@
 namespace Tests\Unit\Support;
 
 use App\Services\IntegrationSync\IntegrationManualRefreshProgress;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
 
@@ -66,6 +67,40 @@ class IntegrationManualRefreshProgressTest extends TestCase
             'Данные в Каналах и Статистике обновлены. Ошибок: 1',
             IntegrationManualRefreshProgress::sharedFinishMessage(1),
         );
+        $this->assertSame(
+            'Данные в Каналах и Статистике обновлены. Ошибок: 1. '
+            .IntegrationManualRefreshProgress::searchApiHistoricalRefreshNote(),
+            IntegrationManualRefreshProgress::sharedFinishMessage(
+                1,
+                IntegrationManualRefreshProgress::searchApiHistoricalRefreshNote(),
+            ),
+        );
+    }
+
+    public function test_period_has_days_before_yesterday_for_past_month(): void
+    {
+        $now = Carbon::parse('2026-12-03 12:00:00', 'Europe/Moscow');
+
+        $this->assertTrue(IntegrationManualRefreshProgress::periodHasDaysBeforeYesterday(
+            '2026-11-01',
+            '2026-11-01',
+            'Europe/Moscow',
+            $now,
+        ));
+
+        $this->assertTrue(IntegrationManualRefreshProgress::periodHasDaysBeforeYesterday(
+            '2026-12-01',
+            '2026-12-01',
+            'Europe/Moscow',
+            $now,
+        ));
+
+        $this->assertFalse(IntegrationManualRefreshProgress::periodHasDaysBeforeYesterday(
+            '2026-12-01',
+            '2026-12-01',
+            'Europe/Moscow',
+            Carbon::parse('2026-12-02 10:00:00', 'Europe/Moscow'),
+        ));
     }
 
     public function test_pending_in_slice_requires_same_period_and_vat(): void

@@ -5,6 +5,8 @@ namespace App\Livewire\Concerns;
 use App\Data\TableReportData;
 use App\Data\TableReportGroupData;
 use App\Data\TableReportRowData;
+use App\Models\IntegrationProject;
+use App\Repositories\AgencyRepository;
 use App\Services\IntegrationSync\IntegrationAutomaticSyncStatus;
 use App\Services\IntegrationSync\IntegrationManualRefreshProgress;
 use App\Services\IntegrationSync\IntegrationManualRefreshTimestamp;
@@ -621,7 +623,10 @@ trait WithReportDataRefresh
 
         $failed = (int) ($state['failed'] ?? 0);
         $this->setActionMessage(
-            IntegrationManualRefreshProgress::sharedFinishMessage($failed),
+            IntegrationManualRefreshProgress::sharedFinishMessage(
+                $failed,
+                $this->searchApiHistoricalRefreshNote($state),
+            ),
             $failed > 0 ? 'error' : 'success',
         );
         $this->lastDataRefreshLabel = $timestamps->formattedLabel($agencyId);
@@ -630,6 +635,53 @@ trait WithReportDataRefresh
         // Job уже записал уведомления в БД; шапка сама не поллит - просим обновить колокольчик.
         $this->dispatch('notifications-changed');
         unset($this->reportData);
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    protected function searchApiHistoricalRefreshNote(array $state): ?string
+    {
+        $periodFrom = isset($state['period_from']) && is_string($state['period_from'])
+            ? $state['period_from']
+            : null;
+        $periodTo = isset($state['period_to']) && is_string($state['period_to'])
+            ? $state['period_to']
+            : null;
+
+        if ($periodFrom === null || $periodTo === null) {
+            return null;
+        }
+
+        $timezone = app(AgencyRepository::class)->getPrimaryTimeZone();
+
+        if (! IntegrationManualRefreshProgress::periodHasDaysBeforeYesterday(
+            $periodFrom,
+            $periodTo,
+            $timezone,
+        )) {
+            return null;
+        }
+
+        $projectIds = $this->refreshStateProjectIds($state);
+
+        if ($projectIds === [] || ! $this->refreshProjectsHaveSearchApi($projectIds)) {
+            return null;
+        }
+
+        return IntegrationManualRefreshProgress::searchApiHistoricalRefreshNote();
+    }
+
+    /**
+     * @param  list<int>  $projectIds
+     */
+    private function refreshProjectsHaveSearchApi(array $projectIds): bool
+    {
+        return IntegrationProject::query()
+            ->where('is_enabled', true)
+            ->whereIn('project_id', $projectIds)
+            ->whereHas('integration', static fn ($query) => $query->where('code', 'yandex_search_api'))
+            ->exists();
     }
 
     abstract protected function reportRefreshProductKey(): string;
