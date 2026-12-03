@@ -610,20 +610,7 @@ php_admin_value[open_basedir] = ${APP_DIR}:/tmp
 FPM
 systemctl reload php8.3-fpm
 
-BASIC_AUTH_PASS=""
-if [[ ! -s "${AUTH_HTPASSWD}" || ! -s "${AUTH_CRED_FILE}" ]]; then
-  BASIC_AUTH_PASS="$(openssl rand -base64 15 | tr -d '/+=' | head -c 16)"
-  BASIC_AUTH_HASH="$(printf '%s\n' "${BASIC_AUTH_PASS}" | openssl passwd -6 -stdin)"
-  umask 077
-  printf 'team:%s\n' "${BASIC_AUTH_HASH}" > "${AUTH_HTPASSWD}.tmp.$$"
-  chown root:www-data "${AUTH_HTPASSWD}.tmp.$$"
-  chmod 640 "${AUTH_HTPASSWD}.tmp.$$"
-  mv -f "${AUTH_HTPASSWD}.tmp.$$" "${AUTH_HTPASSWD}"
-
-  printf 'team:%s\n' "${BASIC_AUTH_PASS}" > "${AUTH_CRED_FILE}.tmp.$$"
-  chmod 600 "${AUTH_CRED_FILE}.tmp.$$"
-  mv -f "${AUTH_CRED_FILE}.tmp.$$" "${AUTH_CRED_FILE}"
-fi
+rm -f "${AUTH_HTPASSWD}" "${AUTH_CRED_FILE}"
 
 CERT_LIVE="/etc/letsencrypt/live/${HOST}"
 if [[ -d "${CERT_LIVE}" ]]; then
@@ -647,15 +634,12 @@ server {
 
     add_header X-Frame-Options "SAMEORIGIN";
     add_header X-Content-Type-Options "nosniff";
+    add_header X-Robots-Tag "noindex, nofollow" always;
 
     index index.php;
     charset utf-8;
 
-    auth_basic "PR Stand";
-    auth_basic_user_file ${AUTH_HTPASSWD};
-
     location ^~ /.well-known/acme-challenge/ {
-        auth_basic off;
         allow all;
     }
 
@@ -690,15 +674,12 @@ server {
 
     add_header X-Frame-Options "SAMEORIGIN";
     add_header X-Content-Type-Options "nosniff";
+    add_header X-Robots-Tag "noindex, nofollow" always;
 
     index index.php;
     charset utf-8;
 
-    auth_basic "PR Stand";
-    auth_basic_user_file ${AUTH_HTPASSWD};
-
     location ^~ /.well-known/acme-challenge/ {
-        auth_basic off;
         allow all;
     }
 
@@ -740,21 +721,16 @@ echo "STAND_OK ${HOST} ${COMMIT}"
 if [[ -n "${STAND_ADMIN_PASS}" ]]; then
   echo "STAND_ADMIN_CREDENTIALS admin / ${STAND_ADMIN_PASS}"
 fi
-if [[ -n "${BASIC_AUTH_PASS}" ]]; then
-  echo "STAND_BASIC_AUTH team / ${BASIC_AUTH_PASS}"
-fi
 REMOTE
 
 echo "==> проверка страницы входа после сборки (HTTP 200 + форма + SHA ${COMMIT:0:7})"
-ssh "${STAGING_HOST}" bash -s -- "${HOST}" "${AUTH_CRED_FILE}" "${COMMIT:0:7}" <<'REMOTE'
+ssh "${STAGING_HOST}" bash -s -- "${HOST}" "${COMMIT:0:7}" <<'REMOTE'
 set -euo pipefail
 HOST="$1"
-AUTH_CRED_FILE="$2"
-SHORT_SHA="$3"
-CRED="$(tr -d '\r\n' < "${AUTH_CRED_FILE}")"
+SHORT_SHA="$2"
 LOGIN_HTML="$(mktemp)"
 trap 'rm -f "${LOGIN_HTML}"' EXIT
-HTTP_CODE="$(curl -fsS -u "${CRED}" -o "${LOGIN_HTML}" -w '%{http_code}' "https://${HOST}/login")"
+HTTP_CODE="$(curl -fsS -o "${LOGIN_HTML}" -w '%{http_code}' "https://${HOST}/login")"
 if [[ "${HTTP_CODE}" != "200" ]]; then
   echo "ERROR: ожидался HTTP 200 для https://${HOST}/login, получен ${HTTP_CODE}" >&2
   exit 1
