@@ -24,7 +24,7 @@
     {{ $slot }}
 
     @livewireScriptConfig
-    <x-layout.deploy-commit />
+    <x-layout.deploy-commit class="py-3 text-center" />
 </body>
 
 </html>

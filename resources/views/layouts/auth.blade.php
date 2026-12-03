@@ -26,10 +26,11 @@
             </div>
 
             {{ $slot }}
+
+            <x-layout.deploy-commit class="mt-4 text-center" />
         </div>
     </div>
 
     @livewireScriptConfig
-    <x-layout.deploy-commit />
 </body>
 </html>
