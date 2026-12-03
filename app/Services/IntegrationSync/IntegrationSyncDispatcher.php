@@ -69,8 +69,8 @@ class IntegrationSyncDispatcher
     }
 
     /**
-     * Search API: новые заказы только в 00:00-06:00 МСК и после 00:01 по поясу агентства.
-     * После 06:00 - опрос уже принятых и явная отметка пропущенного окна.
+     * Search API: новые заказы в 00:00-06:00 МСК для local_date агентства и после 00:01 по поясу агентства.
+     * До окна - ждём; после local_date 06:00 МСК без задачи - явная отметка пропуска.
      *
      * @return array{created: int, resumed: int, missed: int}
      */
@@ -87,13 +87,21 @@ class IntegrationSyncDispatcher
         $timezone = $this->resolveAgencyTimezone();
         $nowLocal = $nowUtc->copy()->timezone($timezone);
         $moscow = $nowUtc->copy()->timezone(YandexSearchApiService::DEFERRED_ORDER_TIMEZONE);
-
-        $orderWindowOpen = (int) $moscow->format('G') < YandexSearchApiService::DEFERRED_ORDER_WINDOW_END_HOUR;
         $agencyDayReady = $this->isDispatchWindow($nowLocal);
 
         if ($agencyDayReady) {
             $localDate = $nowLocal->toDateString();
             $targetDate = $nowLocal->copy()->subDay()->toDateString();
+
+            // Окно 00:00-06:00 МСК привязано к local_date агентства, не к «сейчас час < 6».
+            // Иначе Екатеринбург 00:01 (= 22:01 МСК накануне) помечал missed до открытия окна.
+            $windowStart = Carbon::parse(
+                $localDate.' 00:00:00',
+                YandexSearchApiService::DEFERRED_ORDER_TIMEZONE,
+            );
+            $windowEnd = $windowStart->copy()->addHours(
+                YandexSearchApiService::DEFERRED_ORDER_WINDOW_END_HOUR,
+            );
 
             $run = IntegrationSyncRun::query()
                 ->whereDate('local_date', $localDate)
@@ -104,7 +112,9 @@ class IntegrationSyncDispatcher
                 $run = $this->startRun($localDate, $timezone, $targetDate);
             }
 
-            if ($orderWindowOpen) {
+            if ($moscow->lt($windowStart)) {
+                // Агентство уже после 00:01, Москва ещё накануне - ждём открытия окна.
+            } elseif ($moscow->lt($windowEnd)) {
                 $stats['created'] = $this->appendSearchApiItems($run, $searchApi);
             } else {
                 $stats['missed'] = $this->markMissedSearchApiWindow($run, $searchApi);

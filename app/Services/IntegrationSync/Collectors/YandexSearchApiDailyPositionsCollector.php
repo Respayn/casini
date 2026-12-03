@@ -167,12 +167,12 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                 $isIncomplete = $this->incompleteDays->isIncomplete($projectId, $dateKey);
                 $hasOpenOrders = $this->deferredOrders->orderedForProjectDate($projectId, $dateKey)->isNotEmpty();
 
-                // Ночные заказы / опрос: вчера-сегодня, открытые операции, incomplete только в collect().
-                // Backfill не заходит в processDeferredDay по одной отметке incomplete - иначе обрывает диапазон.
-                $shouldProcessDeferred = ! $dayDone && (
+                // Заказы и опрос - только ночной collect() (requireCompleteSnapshot).
+                // Backfill не трогает операции: просроченный Ordered иначе сбрасывал диапазон.
+                $shouldProcessDeferred = ! $dayDone && $requireCompleteSnapshot && (
                     $canOrderApi
                     || $hasOpenOrders
-                    || ($isIncomplete && $requireCompleteSnapshot)
+                    || $isIncomplete
                 );
 
                 if ($shouldProcessDeferred) {
@@ -226,7 +226,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
 
                     $this->upsertDailyAggregate($projectId, $dateKey);
                 }
-                // else: backfill + incomplete без открытых заказов - прежний ТОП не трогаем, идём дальше.
+                // else: backfill + incomplete / открытые заказы - прежний ТОП не трогаем, идём дальше.
             }
 
             $this->forgetDayDoneMarkers($projectId, $dateKeys, $settingsFingerprint);

@@ -200,6 +200,7 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
             $project->id,
             Carbon::parse('2026-12-01', 'UTC'),
             Carbon::parse('2026-12-01', 'UTC'),
+            requireCompleteSnapshot: true,
         );
 
         $this->assertFalse($result->ok);
@@ -274,14 +275,18 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $day = Carbon::parse('2026-12-01', 'UTC');
         $collector = app(YandexSearchApiDailyPositionsCollector::class);
 
-        $first = $collector->collectRange($project->id, $day->copy(), $day->copy());
+        $first = $collector->collectRange($project->id, $day->copy(), $day->copy(),
+            requireCompleteSnapshot: true,
+        );
         $this->assertFalse($first->ok);
         $this->assertTrue($first->deferRetry);
         $this->assertStringContainsString('лимиту времени', (string) $first->error);
         $this->assertSame(1, SerpPosition::query()->count());
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:10:00', 'UTC'));
-        $second = $collector->collectRange($project->id, $day->copy(), $day->copy());
+        $second = $collector->collectRange($project->id, $day->copy(), $day->copy(),
+            requireCompleteSnapshot: true,
+        );
         $this->assertTrue($second->ok);
         $this->assertSame(3, SerpPosition::query()->count());
 
@@ -336,7 +341,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
         $collector = app(YandexSearchApiDailyPositionsCollector::class);
 
-        $first = $collector->collectRange($project->id, $day->copy(), $day->copy());
+        $first = $collector->collectRange($project->id, $day->copy(), $day->copy(),
+            requireCompleteSnapshot: true,
+        );
         $this->assertFalse($first->ok);
         $this->assertTrue($first->requeue);
         $this->assertSame(1, SerpPosition::query()->count());
@@ -361,7 +368,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $this->app->instance(YandexSearchApiService::class, $searchApiResume);
 
         $second = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $day->copy(), $day->copy());
+            ->collectRange($project->id, $day->copy(), $day->copy(),
+                requireCompleteSnapshot: true,
+            );
         $this->assertTrue($second->ok);
         $this->assertSame(2, SerpPosition::query()->count());
 
@@ -433,7 +442,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
         $first = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $day->copy(), $day->copy());
+            ->collectRange($project->id, $day->copy(), $day->copy(),
+                requireCompleteSnapshot: true,
+            );
 
         $this->assertFalse($first->ok);
         $this->assertTrue($first->requeue);
@@ -459,7 +470,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $this->app->instance(YandexSearchApiService::class, $searchApiResume);
 
         $second = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $day->copy(), $day->copy());
+            ->collectRange($project->id, $day->copy(), $day->copy(),
+                requireCompleteSnapshot: true,
+            );
 
         $this->assertTrue($second->ok);
         $this->assertSame(2, SerpPosition::query()->count());
@@ -519,7 +532,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
         $first = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $yesterday->copy(), $today->copy());
+            ->collectRange($project->id, $yesterday->copy(), $today->copy(),
+                requireCompleteSnapshot: true,
+            );
 
         $this->assertFalse($first->ok);
         $this->assertTrue($first->requeue);
@@ -542,7 +557,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $this->app->instance(YandexSearchApiService::class, $searchApiResume);
 
         $second = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $yesterday->copy(), $today->copy());
+            ->collectRange($project->id, $yesterday->copy(), $today->copy(),
+                requireCompleteSnapshot: true,
+            );
 
         $this->assertTrue($second->ok);
         $this->assertSame(1, $apiCalls);
@@ -587,7 +604,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
         $result = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $day->copy(), $day->copy());
+            ->collectRange($project->id, $day->copy(), $day->copy(),
+                requireCompleteSnapshot: true,
+            );
 
         $this->assertFalse($result->ok);
         $this->assertFalse($result->requeue);
@@ -639,7 +658,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
         $first = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $day->copy(), $day->copy());
+            ->collectRange($project->id, $day->copy(), $day->copy(),
+                requireCompleteSnapshot: true,
+            );
         $this->assertFalse($first->ok);
         $this->assertTrue($first->requeue);
         $this->assertTrue(
@@ -650,7 +671,7 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         );
 
         Cache::flush();
-        // Два полуночи: 1 декабря уже старше «вчера», API не зовут.
+        // Backfill: 1 декабря уже старше «вчера», операции не трогаем, прежний ТОП оставляем.
         Carbon::setTestNow(Carbon::parse('2026-12-03 12:00:00', 'UTC'));
         Http::fake();
 
@@ -711,7 +732,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
         app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $day->copy(), $day->copy());
+            ->collectRange($project->id, $day->copy(), $day->copy(),
+                requireCompleteSnapshot: true,
+            );
 
         $this->assertSame(
             0,
@@ -783,7 +806,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         Carbon::setTestNow($jobStartedAt->copy()->addSeconds(90));
         $day = Carbon::parse('2026-12-01', 'UTC');
         $result = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $day->copy(), $day->copy(), $jobDeadline);
+            ->collectRange($project->id, $day->copy(), $day->copy(), $jobDeadline,
+                requireCompleteSnapshot: true,
+            );
 
         $this->assertFalse($result->ok);
         $this->assertTrue($result->deferRetry);
@@ -851,7 +876,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
         $first = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $yesterday->copy(), $today->copy());
+            ->collectRange($project->id, $yesterday->copy(), $today->copy(),
+                requireCompleteSnapshot: true,
+            );
         $this->assertFalse($first->ok);
         $this->assertSame(2, $apiCalls);
 
@@ -887,7 +914,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $this->app->instance(YandexSearchApiService::class, $searchApiResume);
 
         $second = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $yesterday->copy(), $today->copy());
+            ->collectRange($project->id, $yesterday->copy(), $today->copy(),
+                requireCompleteSnapshot: true,
+            );
 
         $this->assertTrue($second->ok);
         $this->assertSame(4, $apiCalls);
@@ -943,7 +972,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
         $result = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $day->copy(), $day->copy());
+            ->collectRange($project->id, $day->copy(), $day->copy(),
+                requireCompleteSnapshot: true,
+            );
 
         $this->assertFalse($result->ok);
         $this->assertTrue($result->requeue);
@@ -1017,7 +1048,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
         $result = app(YandexSearchApiDailyPositionsCollector::class)
-            ->collectRange($project->id, $day->copy(), $day->copy());
+            ->collectRange($project->id, $day->copy(), $day->copy(),
+                requireCompleteSnapshot: true,
+            );
 
         $this->assertFalse($result->ok);
         $this->assertTrue($result->deferRetry);
@@ -1092,6 +1125,7 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
             $project->id,
             Carbon::parse($staleDate, 'UTC'),
             Carbon::parse($staleDate, 'UTC'),
+            requireCompleteSnapshot: true,
         );
 
         $this->assertTrue($result->ok);
@@ -1144,10 +1178,11 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
         Carbon::setTestNow(Carbon::parse('2026-12-02 08:00:00', 'UTC'));
-        $result = app(YandexSearchApiDailyPositionsCollector::class)->collectRange(
-            $project->id,
-            Carbon::parse('2026-11-30', 'UTC'),
-            Carbon::parse('2026-11-30', 'UTC'),
+        $result = app(YandexSearchApiDailyPositionsCollector::class)->collect(
+            new IntegrationSyncCollectContext(
+                projectId: $project->id,
+                targetDate: Carbon::parse('2026-11-30', 'UTC'),
+            )
         );
 
         $this->assertFalse($result->ok);
@@ -1281,6 +1316,103 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $this->assertNotNull($kept);
         $this->assertSame(40.0, (float) $kept->top_10_percent);
         $this->assertSame(5, (int) $kept->phrases_count);
+
+        $recalculated = YandexSearchApiDailyTopPercent::query()
+            ->where('project_id', $project->id)
+            ->whereDate('date', $completeDay)
+            ->first();
+        $this->assertNotNull($recalculated);
+        $this->assertSame(100.0, (float) $recalculated->top_10_percent);
+        $this->assertSame(1, (int) $recalculated->phrases_count);
+    }
+
+    public function test_backfill_range_skips_expired_ordered_and_recalculates_next(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.deferred_result_ttl_hours' => 12,
+            'services.yandex_search_api.deferred_order_window_force_open' => true,
+        ]);
+
+        Agency::query()->orderBy('id')->first()?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один']],
+                ],
+            ],
+        ]);
+
+        $taskIds = app(YandexSearchApiSerpSyncService::class)->syncFromSettings($project->id, [
+            ['code' => 213, 'phrases' => ['фраза один']],
+        ]);
+        $taskId = (int) $taskIds[0];
+        $expiredDay = '2026-11-29';
+        $completeDay = '2026-11-30';
+
+        YandexSearchApiIncompleteDay::query()->create([
+            'project_id' => $project->id,
+            'date' => $expiredDay,
+        ]);
+        YandexSearchApiDailyTopPercent::upsertDaily($project->id, $expiredDay, 40.0, 5);
+        YandexSearchApiDeferredOrder::query()->create([
+            'project_id' => $project->id,
+            'serp_task_id' => $taskId,
+            'check_date' => $expiredDay,
+            'operation_id' => 'op-expired',
+            'status' => YandexSearchApiDeferredOrderStatus::Ordered,
+            'ordered_at' => Carbon::parse('2026-11-29 01:00:00', 'UTC'),
+        ]);
+
+        SerpPosition::query()->create([
+            'serp_task_id' => $taskId,
+            'check_date' => $completeDay,
+            'position' => 2,
+            'url' => 'https://example.com',
+        ]);
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->never();
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->never();
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        Carbon::setTestNow(Carbon::parse('2026-12-02 08:00:00', 'UTC'));
+        $result = app(YandexSearchApiDailyPositionsCollector::class)->collectRange(
+            $project->id,
+            Carbon::parse($expiredDay, 'UTC'),
+            Carbon::parse($completeDay, 'UTC'),
+        );
+
+        $this->assertTrue($result->ok);
+
+        $kept = YandexSearchApiDailyTopPercent::query()
+            ->where('project_id', $project->id)
+            ->whereDate('date', $expiredDay)
+            ->first();
+        $this->assertNotNull($kept);
+        $this->assertSame(40.0, (float) $kept->top_10_percent);
+        $this->assertSame(5, (int) $kept->phrases_count);
+
+        $order = YandexSearchApiDeferredOrder::query()
+            ->where('serp_task_id', $taskId)
+            ->whereDate('check_date', $expiredDay)
+            ->first();
+        $this->assertNotNull($order);
+        $this->assertSame(YandexSearchApiDeferredOrderStatus::Ordered, $order->status);
+        $this->assertSame('op-expired', $order->operation_id);
 
         $recalculated = YandexSearchApiDailyTopPercent::query()
             ->where('project_id', $project->id)
@@ -1435,6 +1567,7 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
             $project->id,
             Carbon::parse($day, 'UTC'),
             Carbon::parse($day, 'UTC'),
+            requireCompleteSnapshot: true,
         );
 
         $this->assertFalse($result->ok);
