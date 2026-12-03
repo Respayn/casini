@@ -6,8 +6,11 @@
       <img src="images/logo.svg" alt="КАСИНИ">
     </a>
 
-    <!-- ДЕСКТОП-КНОПКА (на мобилке скрывается в CSS) -->
-    <button class="btn btn--primary header__btn" data-scroll-early>Получить ранний доступ</button>
+    <!-- ДЕСКТОП-КНОПКИ (на мобилке скрываются в CSS) -->
+    <div class="header__actions">
+      <a href="{{ route('login') }}" class="btn btn--secondary header__login-btn">Войти</a>
+      <button class="btn btn--primary header__btn" data-scroll-early>Получить ранний доступ</button>
+    </div>
 
     <!-- БУРГЕР -->
     <button class="header__toggle" id="toggle" aria-label="Открыть меню">
@@ -44,6 +47,7 @@
       <button class="mm-close" id="mmClose" aria-label="Закрыть">×</button>
     </div>
 
+    <a href="{{ route('login') }}" class="btn btn--secondary mm-cta mm-cta--secondary">Войти</a>
     <button class="btn btn--primary mm-cta" type="button" data-scroll-early>Получить ранний доступ</button>
     <a href="mailto:hello@casini.ru" class="mm-link">hello@casini.ru</a>
     <a href="/privacy" class="mm-link">Политика конфиденциальности</a>

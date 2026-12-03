@@ -308,12 +308,15 @@
     .header__nav { display: flex; gap: 24px; font-size: 0.95rem; }
     .header__nav a { transition: color .2s; }
     .header__nav a:hover { color: var(--primary-blue); }
+    .header__actions { display: flex; align-items: center; gap: 12px; }
     .header__btn, .btn.btn--primary, .mm-cta { background: var(--primary-blue); font-size: var(--fsbtn); color: var(--white); padding: 12px 24px; border-radius: 6px; font-weight: 500; transition: background .3s; border: none; cursor: pointer; }
     .header__btn:hover, .btn.btn--primary:hover, .mm-cta:hover { background: #1E57D8; }
+    .btn.btn--secondary, .btn.btn--secondary.mm-cta { background: transparent; font-size: var(--fsbtn); color: var(--primary-blue); padding: 11px 23px; border-radius: 6px; font-weight: 500; transition: background .3s; border: 1px solid var(--primary-blue); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; line-height: normal; }
+    .btn.btn--secondary:hover, .btn.btn--secondary.mm-cta:hover { background: rgba(30, 87, 216, 0.08); }
     @media (max-width: 768px) {
       .header__nav { display: none; position: absolute; top: 64px; left: 0; right:0; background: var(--white); flex-direction: column; gap: 16px; padding: 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
       .header__nav.open { display: flex; }
-      .header__btn { display: none; }
+      .header__btn, .header__actions { display: none; }
     }
 
     /* Hero */
@@ -1156,6 +1159,7 @@ span.required {
 
 /* содержимое */
 .mm-cta{ width:100%; margin: 8px 0 14px; }
+.mm-cta--secondary{ margin: 8px 0 0; }
 .mm-link{
   display:block; color:var(--primary-blue);
   margin: 8px 0;
