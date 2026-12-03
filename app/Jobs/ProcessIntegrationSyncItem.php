@@ -13,6 +13,7 @@ use App\Services\IntegrationSync\IntegrationSyncDispatcher;
 use App\Services\IntegrationSync\IntegrationSyncIssueStatus;
 use App\Support\SafeLogger;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
@@ -20,7 +21,7 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
-class ProcessIntegrationSyncItem implements ShouldQueue
+class ProcessIntegrationSyncItem implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
     use Dispatchable;
     use InteractsWithQueue;
@@ -34,9 +35,20 @@ class ProcessIntegrationSyncItem implements ShouldQueue
 
     public int $timeout = 600;
 
+    /**
+     * Пока job в очереди или на delay - второй с тем же item не ставим.
+     * UntilProcessing: замок сбрасывается в начале handle, чтобы defer/requeue могли поставить следующий.
+     */
+    public int $uniqueFor = 43200;
+
     public function __construct(
         public int $itemId,
     ) {}
+
+    public function uniqueId(): string
+    {
+        return 'integration-sync-item:'.$this->itemId;
+    }
 
     public function handle(
         IntegrationSyncDispatcher $dispatcher,
@@ -56,6 +68,22 @@ class ProcessIntegrationSyncItem implements ShouldQueue
             return;
         }
 
+        // Атомарный захват: два воркера не должны одновременно слать searchAsync.
+        $claimed = IntegrationSyncItem::query()
+            ->whereKey($this->itemId)
+            ->where('status', IntegrationSyncItemStatus::Pending)
+            ->update([
+                'status' => IntegrationSyncItemStatus::Processing,
+                'attempts' => DB::raw('attempts + 1'),
+                'updated_at' => now(),
+            ]);
+
+        if ($claimed === 0) {
+            return;
+        }
+
+        $item->refresh();
+
         $collector = $dispatcher->collector($item->collector);
 
         if ($collector === null) {
@@ -66,10 +94,6 @@ class ProcessIntegrationSyncItem implements ShouldQueue
         }
 
         $run = $item->run;
-        $item->update([
-            'status' => IntegrationSyncItemStatus::Processing,
-            'attempts' => $item->attempts + 1,
-        ]);
 
         $jobDeadline = now()->addSeconds(max(1, $this->timeout - 60));
 
@@ -101,6 +125,12 @@ class ProcessIntegrationSyncItem implements ShouldQueue
             ]);
             $syncIssueStatus->recordSuccess((int) $item->project_id, (string) $item->collector);
             $this->maybeFinishRun($item->run_id);
+
+            return;
+        }
+
+        if ($result->deferRetry) {
+            $this->deferWithoutBurningAttempt($item, $result->error, $result->deferSeconds);
 
             return;
         }
@@ -166,6 +196,28 @@ class ProcessIntegrationSyncItem implements ShouldQueue
             error: $message,
             collector: (string) $item->collector,
         ));
+    }
+
+    private function deferWithoutBurningAttempt(
+        IntegrationSyncItem $item,
+        ?string $error,
+        int $deferSeconds,
+    ): void {
+        $item->update([
+            'status' => IntegrationSyncItemStatus::Pending,
+            'attempts' => max(0, (int) $item->attempts - 1),
+            'last_error' => $error,
+        ]);
+
+        SafeLogger::info('Integration sync item deferred', [
+            'item_id' => $item->id,
+            'project_id' => $item->project_id,
+            'defer_seconds' => $deferSeconds,
+            'attempts' => $item->fresh()->attempts,
+        ]);
+
+        ProcessIntegrationSyncItem::dispatch($item->id)
+            ->delay(now()->addSeconds(max(30, $deferSeconds)));
     }
 
     private function requeueToEnd(IntegrationSyncItem $item, ?string $error): void

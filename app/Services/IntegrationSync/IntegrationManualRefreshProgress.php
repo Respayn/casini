@@ -2,6 +2,7 @@
 
 namespace App\Services\IntegrationSync;
 
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 
@@ -105,12 +106,53 @@ class IntegrationManualRefreshProgress
         };
     }
 
-    public static function sharedFinishMessage(int $failed = 0): string
+    public static function searchApiHistoricalRefreshNote(): string
+    {
+        return 'Данные по позициям обновляются только ночью.';
+    }
+
+    public static function searchApiNightOnlyRefreshNote(): string
+    {
+        return self::searchApiHistoricalRefreshNote();
+    }
+
+    /**
+     * Период в прогрессе хранится как начало месяца; для проверки берём тот же срез, что resolvePeriod.
+     */
+    public static function periodHasDaysBeforeYesterday(
+        string $periodFromMonthStart,
+        string $periodToMonthStart,
+        string $timezone,
+        ?Carbon $now = null,
+    ): bool {
+        $nowLocal = ($now ?? Carbon::now($timezone))->copy()->timezone($timezone);
+        $yesterday = $nowLocal->copy()->subDay()->startOfDay();
+
+        $from = Carbon::parse($periodFromMonthStart, $timezone)->startOfMonth()->startOfDay();
+        $to = Carbon::parse($periodToMonthStart, $timezone)->endOfMonth()->startOfDay();
+        $today = $nowLocal->copy()->startOfDay();
+
+        if ($to->greaterThan($today)) {
+            $to = $today;
+        }
+
+        if ($from->greaterThan($to)) {
+            return false;
+        }
+
+        return $from->lt($yesterday);
+    }
+
+    public static function sharedFinishMessage(int $failed = 0, ?string $suffix = null): string
     {
         $message = 'Данные в Каналах и Статистике обновлены';
 
         if ($failed > 0) {
             $message .= ". Ошибок: {$failed}";
+        }
+
+        if (is_string($suffix) && $suffix !== '') {
+            $message .= '. '.$suffix;
         }
 
         return $message;

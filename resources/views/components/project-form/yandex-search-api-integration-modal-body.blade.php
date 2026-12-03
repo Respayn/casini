@@ -59,10 +59,16 @@
         platformConfigured: {{ Js::from($platformConfigured) }},
         settings: {{ Js::from($searchApiSettings) }},
         syncIssueMessage: {{ Js::from($syncIssueMessage) }},
+        maxPhrases: {{ (int) config('services.yandex_search_api.max_phrases_per_run', 200) }},
+        phraseLimitError: 'В одном клиенто-проекте не больше 200 фраз.',
         docxUploading: false,
         docxError: null,
+        initialEnabled: {{ Js::from((bool) ($projectIntegration->isEnabled ?? false)) }},
+        initialRegionsFingerprint: null,
 
         init() {
+            this.initialRegionsFingerprint = this.regionsFingerprint(this.settings.regions || []);
+
             this.$watch('settings.is_enabled', (enabled) => {
                 if (!enabled) {
                     this.settings.sync_enabled_at = '';
@@ -85,6 +91,41 @@
 
         normalizePhrase(phrase) {
             return phrase.trim().toLowerCase();
+        },
+
+        regionsFingerprint(regions) {
+            const normalized = (regions || []).map((region) => ({
+                code: String(region?.code ?? ''),
+                phrases: (region?.phrases || [])
+                    .map((phrase) => String(phrase).trim())
+                    .filter((phrase) => phrase !== ''),
+            }));
+
+            normalized.sort((a, b) => {
+                if (a.code === b.code) {
+                    return JSON.stringify(a.phrases).localeCompare(JSON.stringify(b.phrases));
+                }
+
+                return a.code.localeCompare(b.code);
+            });
+
+            return JSON.stringify(normalized);
+        },
+
+        get phrasesUnchangedFromInitial() {
+            return this.regionsFingerprint(this.settings.regions || []) === this.initialRegionsFingerprint;
+        },
+
+        get allowsLegacyOverLimitSave() {
+            if (this.nonEmptyPhraseCount <= this.maxPhrases) {
+                return true;
+            }
+
+            if (! this.settings.is_enabled) {
+                return true;
+            }
+
+            return this.initialEnabled && this.phrasesUnchangedFromInitial;
         },
 
         get duplicatePhraseKeys() {
@@ -127,6 +168,19 @@
             return count > 1;
         },
 
+        get nonEmptyPhraseCount() {
+            let count = 0;
+            this.settings.regions.forEach((region) => {
+                (region.phrases || []).forEach((phrase) => {
+                    if (phrase.trim() !== '') {
+                        count++;
+                    }
+                });
+            });
+
+            return count;
+        },
+
         get canSave() {
             if (this.settings.is_enabled && !this.platformConfigured) {
                 return false;
@@ -135,6 +189,9 @@
                 return false;
             }
             if (this.duplicatePhraseKeys.size > 0) {
+                return false;
+            }
+            if (! this.allowsLegacyOverLimitSave) {
                 return false;
             }
 
@@ -170,6 +227,12 @@
         },
 
         addPhrase(regionIndex) {
+            if (this.nonEmptyPhraseCount >= this.maxPhrases) {
+                this.docxError = this.phraseLimitError;
+                return;
+            }
+
+            this.docxError = null;
             this.settings.regions[regionIndex].phrases.push('');
         },
 
@@ -211,7 +274,15 @@
                 }
 
                 const existing = this.settings.regions[regionIndex].phrases.filter((p) => p.trim() !== '');
-                this.settings.regions[regionIndex].phrases = [...existing, ...result.phrases];
+                const incoming = Array.isArray(result.phrases) ? result.phrases : [];
+                const phrasesInOtherRegions = this.nonEmptyPhraseCount - existing.length;
+
+                if (phrasesInOtherRegions + existing.length + incoming.length > this.maxPhrases) {
+                    this.docxError = this.phraseLimitError;
+                    return;
+                }
+
+                this.settings.regions[regionIndex].phrases = [...existing, ...incoming];
 
                 if (this.settings.regions[regionIndex].phrases.length === 0) {
                     this.settings.regions[regionIndex].phrases = [''];
@@ -336,6 +407,7 @@
                         <x-button.button
                             variant="link"
                             label="Добавить еще фразу +"
+                            x-show="nonEmptyPhraseCount < maxPhrases"
                             x-on:click="addPhrase(regionIndex)"
                         />
                         <div class="flex items-center gap-2">
@@ -363,6 +435,12 @@
             </template>
 
             <p class="text-warning-red mb-2 text-sm" x-show="docxError" x-text="docxError" x-cloak></p>
+            <p
+                class="text-warning-red mb-2 text-sm"
+                x-show="!docxError && !allowsLegacyOverLimitSave"
+                x-text="phraseLimitError"
+                x-cloak
+            ></p>
             <p class="text-secondary-text mb-4 text-sm" x-show="docxUploading" x-cloak>Загрузка файла…</p>
 
             <div>

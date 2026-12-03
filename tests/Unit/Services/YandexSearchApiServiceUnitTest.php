@@ -4,9 +4,11 @@ namespace Tests\Unit\Services;
 
 use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
+use App\Services\YandexSearchApi\YandexSearchApiDeferredPending;
+use App\Services\YandexSearchApi\YandexSearchApiNightWindowClosed;
+use App\Services\YandexSearchApi\YandexSearchApiRateLimitedException;
 use App\Services\YandexSearchApiService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
-use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -23,7 +25,11 @@ class YandexSearchApiServiceUnitTest extends TestCase
             'services.yandex_search_api.api_key' => 'test-key',
             'services.yandex_search_api.folder_id' => 'test-folder',
             'services.yandex_search_api.base_url' => 'https://searchapi.test/v2/web/search',
+            'services.yandex_search_api.async_url' => 'https://searchapi.test/v2/web/searchAsync',
+            'services.yandex_search_api.operations_base_url' => 'https://operation.test/operations',
             'services.yandex_search_api.min_interval_ms' => 0,
+            'services.yandex_search_api.retry_backoff_ms' => 0,
+            'services.yandex_search_api.deferred_order_window_force_open' => true,
         ]);
 
         Cache::forget('yandex_search_api.rate_limit.next_at_ms');
@@ -71,7 +77,11 @@ class YandexSearchApiServiceUnitTest extends TestCase
     #[Test]
     public function test_search_web_retries_same_phrase_on_429(): void
     {
-        config(['services.yandex_search_api.min_interval_ms' => 0]);
+        config([
+            'services.yandex_search_api.min_interval_ms' => 0,
+            'services.yandex_search_api.retry_backoff_ms' => 80,
+        ]);
+        Cache::forget('yandex_search_api.rate_limit.next_at_ms');
 
         Http::fake([
             'searchapi.test/*' => Http::sequence()
@@ -84,17 +94,23 @@ class YandexSearchApiServiceUnitTest extends TestCase
         ]);
 
         $service = new YandexSearchApiService;
+        $startedAt = microtime(true);
         $results = $service->searchWeb('фраза с повтором', 213);
+        $elapsedMs = (microtime(true) - $startedAt) * 1000;
 
         $this->assertCount(1, $results);
         $this->assertSame('https://example.com', $results[0]['url']);
+        $this->assertGreaterThanOrEqual(60, $elapsedMs);
         Http::assertSentCount(2);
     }
 
     #[Test]
     public function test_search_web_throws_after_exhausted_429_retries(): void
     {
-        config(['services.yandex_search_api.min_interval_ms' => 0]);
+        config([
+            'services.yandex_search_api.min_interval_ms' => 0,
+            'services.yandex_search_api.retry_backoff_ms' => 0,
+        ]);
 
         Http::fake([
             'searchapi.test/*' => Http::response(['message' => 'rate quota limit exceed'], 429),
@@ -104,10 +120,41 @@ class YandexSearchApiServiceUnitTest extends TestCase
 
         try {
             $service->searchWeb('фраза без удачи', 213);
-            $this->fail('Ожидался RequestException после исчерпания повторов 429');
-        } catch (RequestException) {
+            $this->fail('Ожидался YandexSearchApiRateLimitedException после исчерпания повторов 429');
+        } catch (YandexSearchApiRateLimitedException $e) {
+            $this->assertStringContainsString('ограничил частоту запросов', $e->getMessage());
+            $this->assertStringNotContainsString('429', $e->getMessage());
             Http::assertSentCount(3);
         }
+    }
+
+    #[Test]
+    public function test_search_web_honors_retry_after_header_on_429(): void
+    {
+        config([
+            'services.yandex_search_api.min_interval_ms' => 0,
+            'services.yandex_search_api.retry_backoff_ms' => 5000,
+        ]);
+        Cache::forget('yandex_search_api.rate_limit.next_at_ms');
+
+        Http::fake([
+            'searchapi.test/*' => Http::sequence()
+                ->push(['message' => 'rate quota limit exceed'], 429, ['Retry-After' => '1'])
+                ->push([
+                    'groups' => [
+                        ['documents' => [['url' => 'https://example.com', 'title' => 'Example']]],
+                    ],
+                ], 200),
+        ]);
+
+        $service = new YandexSearchApiService;
+        $startedAt = microtime(true);
+        $service->searchWeb('фраза с Retry-After', 213);
+        $elapsedMs = (microtime(true) - $startedAt) * 1000;
+
+        $this->assertGreaterThanOrEqual(800, $elapsedMs);
+        $this->assertLessThan(4000, $elapsedMs);
+        Http::assertSentCount(2);
     }
 
     #[Test]
@@ -238,5 +285,99 @@ XML;
         $this->assertSame(1, $parsed[0]['position']);
         $this->assertSame('https://a.ru', $parsed[0]['url']);
         $this->assertSame(2, $parsed[1]['position']);
+    }
+
+    #[Test]
+    public function test_search_web_async_returns_operation_id(): void
+    {
+        Http::fake([
+            'searchapi.test/v2/web/searchAsync' => Http::response(['id' => 'op-123'], 200),
+        ]);
+
+        $service = new YandexSearchApiService;
+        $operationId = $service->searchWebAsync('фраза', 213);
+
+        $this->assertSame('op-123', $operationId);
+    }
+
+    #[Test]
+    public function test_search_web_async_rejects_outside_night_window(): void
+    {
+        config(['services.yandex_search_api.deferred_order_window_force_open' => false]);
+        Carbon::setTestNow(Carbon::parse('2026-12-03 12:00:00', 'Europe/Moscow'));
+
+        $service = new YandexSearchApiService;
+
+        $this->expectException(YandexSearchApiNightWindowClosed::class);
+        $service->searchWebAsync('фраза', 213);
+    }
+
+    #[Test]
+    public function test_fetch_async_search_results_pending_and_done(): void
+    {
+        Http::fake([
+            'operation.test/operations/op-1' => Http::sequence()
+                ->push(['id' => 'op-1', 'done' => false], 200)
+                ->push([
+                    'id' => 'op-1',
+                    'done' => true,
+                    'response' => [
+                        'groups' => [
+                            ['documents' => [['url' => 'https://example.com', 'title' => 'Example']]],
+                        ],
+                    ],
+                ], 200),
+        ]);
+
+        $service = new YandexSearchApiService;
+
+        try {
+            $service->fetchAsyncSearchResults('op-1');
+            $this->fail('Expected deferred pending');
+        } catch (YandexSearchApiDeferredPending $e) {
+            $this->assertGreaterThan(0, $e->retryAfterSeconds);
+        }
+
+        $results = $service->fetchAsyncSearchResults('op-1');
+        $this->assertSame('https://example.com', $results[0]['url'] ?? null);
+    }
+
+    #[Test]
+    public function test_deferred_order_window_open_before_6_moscow(): void
+    {
+        config(['services.yandex_search_api.deferred_order_window_force_open' => false]);
+        $service = new YandexSearchApiService;
+
+        $this->assertTrue($service->isDeferredOrderWindowOpen(
+            Carbon::parse('2026-12-03 05:59:00', 'Europe/Moscow')->utc()
+        ));
+        $this->assertFalse($service->isDeferredOrderWindowOpen(
+            Carbon::parse('2026-12-03 06:00:00', 'Europe/Moscow')->utc()
+        ));
+    }
+
+    #[Test]
+    public function test_fetch_async_throws_rate_limited_after_exhausted_429(): void
+    {
+        config([
+            'services.yandex_search_api.operations_min_interval_ms' => 0,
+            'services.yandex_search_api.retry_backoff_ms' => 0,
+        ]);
+        Cache::forget('yandex_search_api.operations_rate_limit.next_at_ms');
+
+        Http::fake([
+            'operation.test/operations/op-429' => Http::response(['message' => 'quota'], 429),
+        ]);
+
+        $service = new YandexSearchApiService;
+
+        try {
+            $service->fetchAsyncSearchResults('op-429');
+            $this->fail('Ожидался YandexSearchApiRateLimitedException');
+        } catch (YandexSearchApiRateLimitedException $e) {
+            $this->assertStringContainsString('частоту', $e->getMessage());
+        }
+
+        Http::assertSentCount(3);
     }
 }
