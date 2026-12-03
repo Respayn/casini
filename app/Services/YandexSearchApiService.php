@@ -168,16 +168,54 @@ class YandexSearchApiService
 
     /**
      * Общая пауза на ключ: Яндекс пускает 1 запрос в секунду.
+     * Замок только на чтение/запись срока; ожидание снаружи, чтобы другой воркер мог записать Retry-After.
      */
     private function waitForRateLimit(?Carbon $deadline = null): void
     {
         $intervalMs = max(0, (int) config('services.yandex_search_api.min_interval_ms', 1500));
         $lockSeconds = max(10, (int) ceil($intervalMs / 1000) + 5);
-        $lockWaitSeconds = $this->resolveLockWaitSeconds($deadline);
 
-        $this->withRateLimitLock($lockSeconds, $lockWaitSeconds, function () use ($intervalMs, $deadline): void {
-            $this->reserveRateLimitSlot($intervalMs, $deadline);
-        });
+        while (true) {
+            $lockWaitSeconds = $this->resolveLockWaitSeconds($deadline);
+            $waitMs = 0;
+            $reserved = false;
+
+            $this->withRateLimitLock(
+                $lockSeconds,
+                $lockWaitSeconds,
+                function () use ($intervalMs, $deadline, &$waitMs, &$reserved): void {
+                    $nowMs = (int) floor(microtime(true) * 1000);
+                    $nextAtMs = (int) Cache::get(self::RATE_LIMIT_CACHE_KEY, 0);
+
+                    if ($nextAtMs <= $nowMs) {
+                        Cache::put(self::RATE_LIMIT_CACHE_KEY, $nowMs + $intervalMs, now()->addMinutes(5));
+                        $reserved = true;
+
+                        return;
+                    }
+
+                    $waitMs = $nextAtMs - $nowMs;
+
+                    if ($deadline !== null) {
+                        $remainingMs = max(0, ($deadline->getTimestamp() * 1000) - $nowMs);
+
+                        if ($remainingMs <= 0 || $waitMs > $remainingMs) {
+                            throw new YandexSearchApiCollectInterrupted(
+                                'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.',
+                            );
+                        }
+                    }
+                }
+            );
+
+            if ($reserved) {
+                return;
+            }
+
+            if ($waitMs > 0) {
+                usleep($waitMs * 1000);
+            }
+        }
     }
 
     /**
@@ -238,34 +276,6 @@ class YandexSearchApiService
         }
 
         return min($lockWaitSeconds, $remainingSeconds);
-    }
-
-    private function reserveRateLimitSlot(int $intervalMs, ?Carbon $deadline = null): void
-    {
-        while (true) {
-            $nowMs = (int) floor(microtime(true) * 1000);
-            $nextAtMs = (int) Cache::get(self::RATE_LIMIT_CACHE_KEY, 0);
-
-            if ($nextAtMs <= $nowMs) {
-                Cache::put(self::RATE_LIMIT_CACHE_KEY, $nowMs + $intervalMs, now()->addMinutes(5));
-
-                return;
-            }
-
-            $waitMs = $nextAtMs - $nowMs;
-
-            if ($deadline !== null) {
-                $remainingMs = max(0, ($deadline->getTimestamp() * 1000) - $nowMs);
-
-                if ($remainingMs <= 0 || $waitMs > $remainingMs) {
-                    throw new YandexSearchApiCollectInterrupted(
-                        'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.',
-                    );
-                }
-            }
-
-            usleep($waitMs * 1000);
-        }
     }
 
     private function ensureWithinDeadline(?Carbon $deadline): void

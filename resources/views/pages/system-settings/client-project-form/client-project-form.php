@@ -17,6 +17,7 @@ use App\Livewire\Forms\SystemSettings\ClientAndProjects\CreateClientProjectForm;
 use App\Livewire\Forms\SystemSettings\ClientAndProjects\ProjectBonusGuaranteeForm;
 use App\Livewire\Forms\SystemSettings\ClientAndProjects\ProjectUtmMappingForm;
 use App\Models\Agency;
+use App\Models\IntegrationProject;
 use App\Models\Project;
 use App\Models\ProjectFieldHistory;
 use App\Services\CallibriService;
@@ -584,6 +585,38 @@ class extends Component
         }
     }
 
+    /**
+     * Старый включённый список длиннее 200 можно оставить, если фразы в БД те же.
+     *
+     * @param  list<array<string, mixed>>|array<int, mixed>  $regions
+     */
+    private function isUnchangedLegacySearchApiOverLimit(int $integrationId, array $regions): bool
+    {
+        if (! PhraseDuplicateHelper::exceedsPhraseLimit($regions)) {
+            return false;
+        }
+
+        $projectId = $this->editingProjectId;
+        if ($projectId === null || $projectId <= 0) {
+            return false;
+        }
+
+        $stored = IntegrationProject::query()
+            ->where('project_id', $projectId)
+            ->where('integration_id', $integrationId)
+            ->first();
+
+        if ($stored === null || ! (bool) $stored->is_enabled) {
+            return false;
+        }
+
+        $storedRegions = is_array($stored->settings['regions'] ?? null)
+            ? $stored->settings['regions']
+            : [];
+
+        return PhraseDuplicateHelper::regionsMatch($storedRegions, $regions);
+    }
+
     private function assertEnabledYandexSearchApiPhraseLimit(int $integrationId): void
     {
         $setting = $this->integrationSettings->get($integrationId);
@@ -610,7 +643,15 @@ class extends Component
                 continue;
             }
 
-            $this->assertEnabledYandexSearchApiPhraseLimit((int) $integrationId);
+            $regions = is_array($setting->settings['regions'] ?? null)
+                ? $setting->settings['regions']
+                : [];
+
+            if ($this->isUnchangedLegacySearchApiOverLimit((int) $integrationId, $regions)) {
+                continue;
+            }
+
+            $this->assertYandexSearchApiPhraseLimit($regions);
         }
     }
 
@@ -918,11 +959,16 @@ class extends Component
                 ]);
             }
 
-            $this->assertYandexSearchApiPhraseLimit($regions);
+            $isEnabled = (bool) ($projectIntegrationData->isEnabled ?? false);
 
-            if (($projectIntegrationData->isEnabled ?? false)
-                && ! PhraseDuplicateHelper::isValidForSave($regions)
+            if ($isEnabled
+                && PhraseDuplicateHelper::exceedsPhraseLimit($regions)
+                && ! $this->isUnchangedLegacySearchApiOverLimit($integrationId, $regions)
             ) {
+                $this->assertYandexSearchApiPhraseLimit($regions);
+            }
+
+            if ($isEnabled && ! PhraseDuplicateHelper::isValidForSave($regions)) {
                 throw ValidationException::withMessages([
                     'regions' => 'Проверьте регионы и фразы: нужны код региона, непустые фразы без дубликатов.',
                 ]);

@@ -30,6 +30,16 @@ class RefreshReportIntegrationsJob implements ShouldQueue
     /** Сколько дополнительных проходов после обрыва по времени (первый проход + это число). */
     public const MAX_CONTINUATION_ATTEMPTS = 3;
 
+    /** Число уже сделанных продолжений после обрыва по времени. */
+    public int $continuationAttempt = 0;
+
+    /**
+     * Collectors, которые в этом запуске уже успешно отработали.
+     *
+     * @var list<string>
+     */
+    public array $completedCollectorKeys = [];
+
     /**
      * @param  list<string>  $completedCollectorKeys
      */
@@ -45,9 +55,15 @@ class RefreshReportIntegrationsJob implements ShouldQueue
         public bool $withDirectBudget,
         public bool $recalculateBonuses,
         public string $runId,
-        public int $continuationAttempt = 0,
-        public array $completedCollectorKeys = [],
-    ) {}
+        int $continuationAttempt = 0,
+        array $completedCollectorKeys = [],
+    ) {
+        $this->continuationAttempt = $continuationAttempt;
+        $this->completedCollectorKeys = array_values(array_map(
+            static fn ($key): string => (string) $key,
+            $completedCollectorKeys,
+        ));
+    }
 
     public function handle(
         IntegrationMetricsRefreshService $metricsRefreshService,
@@ -56,6 +72,8 @@ class RefreshReportIntegrationsJob implements ShouldQueue
         IntegrationManualRefreshNotifier $notifier,
         StatisticsService $statisticsService,
     ): void {
+        $this->ensureLegacyQueueDefaults();
+
         $state = $progress->get($this->agencyId);
 
         if ($state === null
@@ -203,6 +221,20 @@ class RefreshReportIntegrationsJob implements ShouldQueue
             app(StatisticsService::class),
             $after,
         );
+    }
+
+    /**
+     * Старые задания в очереди могли быть сериализованы без новых полей.
+     */
+    private function ensureLegacyQueueDefaults(): void
+    {
+        if (! isset($this->continuationAttempt)) {
+            $this->continuationAttempt = 0;
+        }
+
+        if (! isset($this->completedCollectorKeys)) {
+            $this->completedCollectorKeys = [];
+        }
     }
 
     /**

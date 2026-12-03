@@ -11,6 +11,7 @@ use App\Services\Statistics\StatisticsService;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Mockery;
+use ReflectionClass;
 use Tests\TestCase;
 
 class RefreshReportIntegrationsJobContinueTest extends TestCase
@@ -159,5 +160,83 @@ class RefreshReportIntegrationsJobContinueTest extends TestCase
         $this->assertNotNull($after);
         $this->assertSame(IntegrationManualRefreshProgress::STATUS_DONE, $after['status']);
         $this->assertSame(1, $after['failed']);
+    }
+
+    public function test_handle_accepts_job_serialized_without_continuation_fields(): void
+    {
+        $progress = app(IntegrationManualRefreshProgress::class);
+        $state = $progress->start(13, 'channels', [
+            ['id' => 42, 'label' => 'example.ru', 'group' => null],
+        ], '2026-12-01', '2026-12-01', false);
+
+        $metrics = Mockery::mock(IntegrationMetricsRefreshService::class);
+        $metrics->shouldReceive('refreshSingleProject')
+            ->once()
+            ->withArgs(function (
+                int $agencyId,
+                int $projectId,
+                int $projectIndex,
+                $periodFrom,
+                $periodTo,
+                bool $withDirectBudget,
+                $jobDeadline = null,
+                array $skipCollectorKeys = [],
+                ?array &$completedCollectorKeys = null,
+            ) {
+                return $skipCollectorKeys === [] && $agencyId === 13 && $projectId === 42;
+            })
+            ->andReturn('updated');
+        $this->app->instance(IntegrationMetricsRefreshService::class, $metrics);
+
+        $this->app->instance(
+            IntegrationManualRefreshTimestamp::class,
+            Mockery::mock(IntegrationManualRefreshTimestamp::class, function ($mock) {
+                $mock->shouldReceive('record')->once()->with(13);
+            })
+        );
+        $this->app->instance(
+            IntegrationManualRefreshNotifier::class,
+            Mockery::mock(IntegrationManualRefreshNotifier::class, function ($mock) {
+                $mock->shouldReceive('notifyAgency')->once();
+            })
+        );
+        $this->app->instance(
+            StatisticsService::class,
+            Mockery::mock(StatisticsService::class)
+        );
+
+        $job = new RefreshReportIntegrationsJob(
+            userId: 1,
+            agencyId: 13,
+            product: 'channels',
+            projectId: 42,
+            projectIndex: 1,
+            periodFrom: '2026-12-01',
+            periodTo: '2026-12-01',
+            includeVat: false,
+            withDirectBudget: false,
+            recalculateBonuses: false,
+            runId: $state['run_id'],
+        );
+
+        $payload = $job->__serialize();
+        unset($payload['continuationAttempt'], $payload['completedCollectorKeys']);
+
+        $restored = (new ReflectionClass(RefreshReportIntegrationsJob::class))
+            ->newInstanceWithoutConstructor();
+        $restored->__unserialize($payload);
+
+        $restored->handle(
+            $metrics,
+            $progress,
+            app(IntegrationManualRefreshTimestamp::class),
+            app(IntegrationManualRefreshNotifier::class),
+            app(StatisticsService::class),
+        );
+
+        $after = $progress->get(13);
+        $this->assertNotNull($after);
+        $this->assertSame(IntegrationManualRefreshProgress::STATUS_DONE, $after['status']);
+        $this->assertSame(1, $after['updated']);
     }
 }

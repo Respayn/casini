@@ -68,4 +68,23 @@ class PhraseDuplicateHelperTest extends TestCase
         $this->assertTrue(PhraseDuplicateHelper::exceedsPhraseLimit($over));
         $this->assertFalse(PhraseDuplicateHelper::exceedsPhraseLimit($over, 3));
     }
+
+    #[Test]
+    public function test_regions_match_ignores_empty_phrases_and_region_order(): void
+    {
+        $left = [
+            ['code' => 54, 'phrases' => ['шайба', '']],
+            ['code' => 213, 'phrases' => ['болт', '  ']],
+        ];
+        $right = [
+            ['code' => 213, 'phrases' => ['болт']],
+            ['code' => 54, 'phrases' => ['шайба']],
+        ];
+
+        $this->assertTrue(PhraseDuplicateHelper::regionsMatch($left, $right));
+        $this->assertFalse(PhraseDuplicateHelper::regionsMatch(
+            $left,
+            [['code' => 213, 'phrases' => ['болт', 'гайка']]],
+        ));
+    }
 }

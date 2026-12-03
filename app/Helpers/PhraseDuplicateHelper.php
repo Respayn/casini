@@ -70,6 +70,56 @@ class PhraseDuplicateHelper
     }
 
     /**
+     * Сравнение списков фраз для «старый список не меняли».
+     *
+     * @param  array<int, array{code?: mixed, phrases?: mixed}>  $left
+     * @param  array<int, array{code?: mixed, phrases?: mixed}>  $right
+     */
+    public static function regionsMatch(array $left, array $right): bool
+    {
+        return self::regionsFingerprint($left) === self::regionsFingerprint($right);
+    }
+
+    /**
+     * @param  array<int, array{code?: mixed, phrases?: mixed}>  $regions
+     */
+    public static function regionsFingerprint(array $regions): string
+    {
+        $normalized = [];
+
+        foreach ($regions as $region) {
+            if (! is_array($region)) {
+                continue;
+            }
+
+            $phrases = $region['phrases'] ?? [];
+            if (! is_array($phrases)) {
+                $phrases = [];
+            }
+
+            $normalizedPhrases = [];
+            foreach ($phrases as $phrase) {
+                $trimmed = trim((string) $phrase);
+                if ($trimmed !== '') {
+                    $normalizedPhrases[] = $trimmed;
+                }
+            }
+
+            $normalized[] = [
+                'code' => (string) ($region['code'] ?? ''),
+                'phrases' => $normalizedPhrases,
+            ];
+        }
+
+        usort(
+            $normalized,
+            static fn (array $a, array $b): int => [$a['code'], $a['phrases']] <=> [$b['code'], $b['phrases']],
+        );
+
+        return hash('sha256', (string) json_encode($normalized, JSON_UNESCAPED_UNICODE));
+    }
+
+    /**
      * @param  array<int, array{code?: mixed, phrases?: string[]}>  $regions
      */
     public static function isValidForSave(array $regions): bool
