@@ -13,6 +13,7 @@
         x-bind:aria-hidden="! $store.sidebar.open"
     >
         <div class="mb-[60px] flex flex-col gap-2">
+            <x-layout.deploy-commit />
             <a href="{{ route('channels') }}" class="flex flex-col gap-2">
                 <x-icons.logo />
                 <x-brand.tagline />

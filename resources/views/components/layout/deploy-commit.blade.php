@@ -12,10 +12,10 @@
 
 @if ($deployCommitShort !== '')
     <div
-        class="pointer-events-none fixed bottom-3 right-3 z-50 select-none text-[11px] leading-none text-gray-400"
+        {{ $attributes->class(['select-none text-[11px] leading-none text-gray-400']) }}
         title="{{ $deployCommit }}"
         aria-hidden="true"
     >
-        {{ $deployCommitShort }}
+        сборка: {{ $deployCommitShort }}
     </div>
 @endif

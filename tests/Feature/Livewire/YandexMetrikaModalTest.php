@@ -653,4 +653,15 @@ class YandexMetrikaModalTest extends TestCase
         $this->assertIsArray($result);
         $this->assertSame(55, $result['count']);
     }
+
+    #[Test]
+    public function test_yandex_metrika_modal_renders_project_type_notice(): void
+    {
+        $user = $this->createUserWithAgency();
+
+        Livewire::actingAs($user)
+            ->test('pages::system-settings.client-project-form')
+            ->call('selectIntegration', 'yandex_metrika')
+            ->assertSee('Чтобы выбрать цели и настроить отчёты Яндекс Метрики, сначала укажите «Тип клиенто-проекта»');
+    }
 }

@@ -505,6 +505,10 @@ if ! MYSQL_PWD="${ENV_DB_PASS}" mysql -h "${ENV_DB_HOST}" -P "${ENV_DB_PORT}" -u
   exit 1
 fi
 
+mkdir -p storage/app storage/framework/cache storage/framework/sessions storage/framework/views/livewire/classes storage/framework/views/livewire/views storage/logs bootstrap/cache
+find storage bootstrap/cache -type d -exec chmod 775 {} \;
+find storage bootstrap/cache -type f -exec chmod 664 {} \;
+
 composer install --no-dev --optimize-autoloader --no-interaction
 
 if [[ "${ACTION}" == "up" ]]; then
@@ -512,7 +516,16 @@ if [[ "${ACTION}" == "up" ]]; then
   php artisan db:seed --class=RolesTableSeeder --force || true
   php artisan db:seed --class=PermissionSeeder --force || true
   php artisan db:seed --class=IntegrationSeeder --force || true
-  admin_out="$(STAND_ADMIN_PASS_FILE="${ADMIN_PASS_FILE}" php artisan tinker --execute='
+  php artisan db:seed --class=AgencySettingsTableSeeder --force || true
+  php artisan db:seed --class=ProductSeeder --force || true
+  php artisan db:seed --class=ProductNotificationSeeder --force || true
+  php artisan db:seed --class=RatesTableSeeder --force || true
+  php artisan db:seed --class=SearchEnginesSeeder --force || true
+  php artisan db:seed --class=TooltipSeeder --force || true
+  admin_out="$(STAND_ADMIN_PASS_FILE="${ADMIN_PASS_FILE}" php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 $pass = trim((string) file_get_contents((string) getenv("STAND_ADMIN_PASS_FILE")));
 $role = Spatie\Permission\Models\Role::findOrCreate("admin", "web");
 $user = App\Models\User::query()->firstOrNew(["login" => "admin"]);
@@ -524,7 +537,33 @@ $user->is_active = true;
 $user->email_verified_at = $user->email_verified_at ?: now();
 $user->save();
 $user->syncRoles(["admin"]);
-echo Illuminate\Support\Facades\Hash::check($pass, $user->fresh()->password) ? "admin_ok" : "admin_fail";
+$agency = App\Models\Agency::query()->first();
+if ($agency !== null) {
+    $user->agencies()->syncWithoutDetaching([$agency->id]);
+}
+$managerRole = Spatie\Permission\Models\Role::findOrCreate("manager", "web");
+$manager = App\Models\User::query()->firstOrNew(["login" => "manager"]);
+$manager->email = $manager->email ?: "manager@example.com";
+$manager->first_name = $manager->first_name ?: "Менеджер";
+$manager->last_name = $manager->last_name ?: "Стенда";
+$manager->password = $manager->password ?: Illuminate\Support\Str::random(24);
+$manager->is_active = true;
+$manager->email_verified_at = $manager->email_verified_at ?: now();
+$manager->save();
+$manager->syncRoles([$managerRole->name]);
+if ($agency !== null) {
+    $manager->agencies()->syncWithoutDetaching([$agency->id]);
+}
+if (App\Models\Client::query()->count() === 0) {
+    App\Models\Client::query()->create([
+        "name" => "Тестовый клиент",
+        "inn" => "7700000001",
+        "initial_balance" => 0,
+        "manager_id" => $manager->id,
+        "ad_fee_type" => "three_percent",
+    ]);
+}
+echo Illuminate\Support\Facades\Hash::check($pass, $user->fresh()->password) ? "admin_ok\n" : "admin_fail\n";
 ')"
   if ! printf '%s' "${admin_out}" | grep -q 'admin_ok'; then
     echo "ERROR: не удалось создать admin на стенде" >&2
@@ -571,20 +610,7 @@ php_admin_value[open_basedir] = ${APP_DIR}:/tmp
 FPM
 systemctl reload php8.3-fpm
 
-BASIC_AUTH_PASS=""
-if [[ ! -s "${AUTH_HTPASSWD}" || ! -s "${AUTH_CRED_FILE}" ]]; then
-  BASIC_AUTH_PASS="$(openssl rand -base64 15 | tr -d '/+=' | head -c 16)"
-  BASIC_AUTH_HASH="$(printf '%s\n' "${BASIC_AUTH_PASS}" | openssl passwd -6 -stdin)"
-  umask 077
-  printf 'team:%s\n' "${BASIC_AUTH_HASH}" > "${AUTH_HTPASSWD}.tmp.$$"
-  chown root:www-data "${AUTH_HTPASSWD}.tmp.$$"
-  chmod 640 "${AUTH_HTPASSWD}.tmp.$$"
-  mv -f "${AUTH_HTPASSWD}.tmp.$$" "${AUTH_HTPASSWD}"
-
-  printf 'team:%s\n' "${BASIC_AUTH_PASS}" > "${AUTH_CRED_FILE}.tmp.$$"
-  chmod 600 "${AUTH_CRED_FILE}.tmp.$$"
-  mv -f "${AUTH_CRED_FILE}.tmp.$$" "${AUTH_CRED_FILE}"
-fi
+rm -f "${AUTH_HTPASSWD}" "${AUTH_CRED_FILE}"
 
 CERT_LIVE="/etc/letsencrypt/live/${HOST}"
 if [[ -d "${CERT_LIVE}" ]]; then
@@ -608,15 +634,12 @@ server {
 
     add_header X-Frame-Options "SAMEORIGIN";
     add_header X-Content-Type-Options "nosniff";
+    add_header X-Robots-Tag "noindex, nofollow" always;
 
     index index.php;
     charset utf-8;
 
-    auth_basic "PR Stand";
-    auth_basic_user_file ${AUTH_HTPASSWD};
-
     location ^~ /.well-known/acme-challenge/ {
-        auth_basic off;
         allow all;
     }
 
@@ -651,15 +674,12 @@ server {
 
     add_header X-Frame-Options "SAMEORIGIN";
     add_header X-Content-Type-Options "nosniff";
+    add_header X-Robots-Tag "noindex, nofollow" always;
 
     index index.php;
     charset utf-8;
 
-    auth_basic "PR Stand";
-    auth_basic_user_file ${AUTH_HTPASSWD};
-
     location ^~ /.well-known/acme-challenge/ {
-        auth_basic off;
         allow all;
     }
 
@@ -701,21 +721,16 @@ echo "STAND_OK ${HOST} ${COMMIT}"
 if [[ -n "${STAND_ADMIN_PASS}" ]]; then
   echo "STAND_ADMIN_CREDENTIALS admin / ${STAND_ADMIN_PASS}"
 fi
-if [[ -n "${BASIC_AUTH_PASS}" ]]; then
-  echo "STAND_BASIC_AUTH team / ${BASIC_AUTH_PASS}"
-fi
 REMOTE
 
 echo "==> проверка страницы входа после сборки (HTTP 200 + форма + SHA ${COMMIT:0:7})"
-ssh "${STAGING_HOST}" bash -s -- "${HOST}" "${AUTH_CRED_FILE}" "${COMMIT:0:7}" <<'REMOTE'
+ssh "${STAGING_HOST}" bash -s -- "${HOST}" "${COMMIT:0:7}" <<'REMOTE'
 set -euo pipefail
 HOST="$1"
-AUTH_CRED_FILE="$2"
-SHORT_SHA="$3"
-CRED="$(tr -d '\r\n' < "${AUTH_CRED_FILE}")"
+SHORT_SHA="$2"
 LOGIN_HTML="$(mktemp)"
 trap 'rm -f "${LOGIN_HTML}"' EXIT
-HTTP_CODE="$(curl -fsS -u "${CRED}" -o "${LOGIN_HTML}" -w '%{http_code}' "https://${HOST}/login")"
+HTTP_CODE="$(curl -fsS -o "${LOGIN_HTML}" -w '%{http_code}' "https://${HOST}/login")"
 if [[ "${HTTP_CODE}" != "200" ]]; then
   echo "ERROR: ожидался HTTP 200 для https://${HOST}/login, получен ${HTTP_CODE}" >&2
   exit 1

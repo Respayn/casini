@@ -26,10 +26,10 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('sudo -H -u "${STAND_USER}" /bin/bash -s --', $script);
         $this->assertStringNotContainsString('-s /bin/bash -H bash -s --', $script);
         $this->assertStringContainsString('open_basedir', $script);
-        $this->assertStringContainsString('auth_basic', $script);
+        $this->assertStringNotContainsString('auth_basic', $script);
+        $this->assertStringContainsString('X-Robots-Tag', $script);
         $this->assertStringContainsString('PR_STAND_ENV_TEMPLATE', $script);
         $this->assertStringContainsString('allowed_integration_keys', $script);
-        $this->assertStringContainsString('AUTH_CRED_FILE', $script);
         $this->assertStringContainsString('HTTP_CODE}" != "200"', $script);
         $this->assertStringContainsString('userdel "${STAND_USER}"', $script);
         $this->assertStringContainsString('composer install', $script);
@@ -46,7 +46,6 @@ class PrStandReleaseScriptsTest extends TestCase
         $this->assertStringContainsString('SELECT 1', $script);
         $this->assertStringContainsString('0o600', $script);
         $this->assertStringContainsString('os.replace', $script);
-        $this->assertStringContainsString('openssl passwd -6 -stdin', $script);
         $this->assertStringContainsString('STAND_ADMIN_PASS_FILE', $script);
         $this->assertStringContainsString('php artisan optimize:clear', $script);
         $this->assertStringContainsString('DOWN_ERR', $script);
