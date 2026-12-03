@@ -37,9 +37,12 @@ return new class extends Migration
 
             $table->timestamps();
 
-            $table->unique(['serp_task_id', 'check_date']);
-            $table->index(['project_id', 'check_date', 'status']);
-            $table->index(['status', 'ordered_at']);
+            $table->unique(['serp_task_id', 'check_date'], 'ysa_deferred_orders_task_date_unique');
+            $table->index(
+                ['project_id', 'check_date', 'status'],
+                'ysa_deferred_orders_project_date_status_idx',
+            );
+            $table->index(['status', 'ordered_at'], 'ysa_deferred_orders_status_ordered_idx');
         });
     }
 
