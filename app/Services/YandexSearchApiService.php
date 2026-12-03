@@ -6,6 +6,7 @@ use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -24,6 +25,11 @@ class YandexSearchApiService
     private const RATE_LIMIT_CACHE_KEY = 'yandex_search_api.rate_limit.next_at_ms';
 
     private const RATE_LIMIT_LOCK_KEY = 'yandex_search_api.rate_limit.lock';
+
+    private const RATE_LIMIT_HUMAN_MESSAGE = 'Яндекс ограничил частоту запросов Search API. Съём продолжится со следующей попытки.';
+
+    /** Верхняя граница ожидания по заголовку Retry-After. */
+    private const RETRY_AFTER_MAX_SECONDS = 10;
 
     private ?string $apiKey = null;
 
@@ -89,8 +95,6 @@ class YandexSearchApiService
             ],
         ];
 
-        $lastException = null;
-
         for ($attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++) {
             $this->ensureWithinDeadline($deadline);
             $this->waitForRateLimit($deadline);
@@ -107,19 +111,20 @@ class YandexSearchApiService
                 ->post($baseUrl, $payload);
 
             if ($response->status() === 429) {
-                $lastException = new RequestException($response);
+                $this->deferRateLimitAfterThrottle($response);
+
+                Log::info('Yandex Search API rate limited', [
+                    'phrase' => $phrase,
+                    'region_id' => $regionId,
+                    'attempt' => $attempt,
+                    'body' => Str::limit($response->body(), 500),
+                ]);
 
                 if ($attempt < self::MAX_ATTEMPTS) {
-                    Log::info('Yandex Search API rate limited, retrying phrase', [
-                        'phrase' => $phrase,
-                        'region_id' => $regionId,
-                        'attempt' => $attempt,
-                    ]);
-
                     continue;
                 }
 
-                throw $lastException;
+                throw new \RuntimeException(self::RATE_LIMIT_HUMAN_MESSAGE);
             }
 
             if ($response->serverError()) {
@@ -157,7 +162,7 @@ class YandexSearchApiService
             return $this->parseOrganicResults($response->json() ?? []);
         }
 
-        throw $lastException ?? new \RuntimeException('Yandex Search API: исчерпаны попытки запроса');
+        throw new \RuntimeException('Yandex Search API: исчерпаны попытки запроса');
     }
 
     /**
@@ -165,12 +170,7 @@ class YandexSearchApiService
      */
     private function waitForRateLimit(?Carbon $deadline = null): void
     {
-        $intervalMs = (int) config('services.yandex_search_api.min_interval_ms', 1100);
-
-        if ($intervalMs <= 0) {
-            return;
-        }
-
+        $intervalMs = max(0, (int) config('services.yandex_search_api.min_interval_ms', 1500));
         $store = Cache::getStore();
 
         if ($store instanceof LockProvider) {
@@ -200,6 +200,30 @@ class YandexSearchApiService
         }
 
         $this->reserveRateLimitSlot($intervalMs, $deadline);
+    }
+
+    /**
+     * После HTTP 429 сдвигаем общую очередь: Retry-After (не дольше 10 с) или retry_backoff_ms.
+     *
+     * @param  Response  $response
+     */
+    private function deferRateLimitAfterThrottle($response): void
+    {
+        $backoffMs = max(0, (int) config('services.yandex_search_api.retry_backoff_ms', 3000));
+        $retryAfter = $response->header('Retry-After');
+
+        if (is_numeric($retryAfter) && (float) $retryAfter > 0) {
+            $seconds = (int) ceil((float) $retryAfter);
+            $backoffMs = min(self::RETRY_AFTER_MAX_SECONDS, max(1, $seconds)) * 1000;
+        }
+
+        if ($backoffMs <= 0) {
+            return;
+        }
+
+        $nowMs = (int) floor(microtime(true) * 1000);
+        $nextAtMs = max((int) Cache::get(self::RATE_LIMIT_CACHE_KEY, 0), $nowMs + $backoffMs);
+        Cache::put(self::RATE_LIMIT_CACHE_KEY, $nextAtMs, now()->addMinutes(5));
     }
 
     private function reserveRateLimitSlot(int $intervalMs, ?Carbon $deadline = null): void

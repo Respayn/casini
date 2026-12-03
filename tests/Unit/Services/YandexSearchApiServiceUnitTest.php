@@ -6,7 +6,6 @@ use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
 use App\Services\YandexSearchApiService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
-use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -24,6 +23,7 @@ class YandexSearchApiServiceUnitTest extends TestCase
             'services.yandex_search_api.folder_id' => 'test-folder',
             'services.yandex_search_api.base_url' => 'https://searchapi.test/v2/web/search',
             'services.yandex_search_api.min_interval_ms' => 0,
+            'services.yandex_search_api.retry_backoff_ms' => 0,
         ]);
 
         Cache::forget('yandex_search_api.rate_limit.next_at_ms');
@@ -71,7 +71,11 @@ class YandexSearchApiServiceUnitTest extends TestCase
     #[Test]
     public function test_search_web_retries_same_phrase_on_429(): void
     {
-        config(['services.yandex_search_api.min_interval_ms' => 0]);
+        config([
+            'services.yandex_search_api.min_interval_ms' => 0,
+            'services.yandex_search_api.retry_backoff_ms' => 80,
+        ]);
+        Cache::forget('yandex_search_api.rate_limit.next_at_ms');
 
         Http::fake([
             'searchapi.test/*' => Http::sequence()
@@ -84,17 +88,23 @@ class YandexSearchApiServiceUnitTest extends TestCase
         ]);
 
         $service = new YandexSearchApiService;
+        $startedAt = microtime(true);
         $results = $service->searchWeb('фраза с повтором', 213);
+        $elapsedMs = (microtime(true) - $startedAt) * 1000;
 
         $this->assertCount(1, $results);
         $this->assertSame('https://example.com', $results[0]['url']);
+        $this->assertGreaterThanOrEqual(60, $elapsedMs);
         Http::assertSentCount(2);
     }
 
     #[Test]
     public function test_search_web_throws_after_exhausted_429_retries(): void
     {
-        config(['services.yandex_search_api.min_interval_ms' => 0]);
+        config([
+            'services.yandex_search_api.min_interval_ms' => 0,
+            'services.yandex_search_api.retry_backoff_ms' => 0,
+        ]);
 
         Http::fake([
             'searchapi.test/*' => Http::response(['message' => 'rate quota limit exceed'], 429),
@@ -104,10 +114,41 @@ class YandexSearchApiServiceUnitTest extends TestCase
 
         try {
             $service->searchWeb('фраза без удачи', 213);
-            $this->fail('Ожидался RequestException после исчерпания повторов 429');
-        } catch (RequestException) {
+            $this->fail('Ожидался RuntimeException после исчерпания повторов 429');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('ограничил частоту запросов', $e->getMessage());
+            $this->assertStringNotContainsString('429', $e->getMessage());
             Http::assertSentCount(3);
         }
+    }
+
+    #[Test]
+    public function test_search_web_honors_retry_after_header_on_429(): void
+    {
+        config([
+            'services.yandex_search_api.min_interval_ms' => 0,
+            'services.yandex_search_api.retry_backoff_ms' => 5000,
+        ]);
+        Cache::forget('yandex_search_api.rate_limit.next_at_ms');
+
+        Http::fake([
+            'searchapi.test/*' => Http::sequence()
+                ->push(['message' => 'rate quota limit exceed'], 429, ['Retry-After' => '1'])
+                ->push([
+                    'groups' => [
+                        ['documents' => [['url' => 'https://example.com', 'title' => 'Example']]],
+                    ],
+                ], 200),
+        ]);
+
+        $service = new YandexSearchApiService;
+        $startedAt = microtime(true);
+        $service->searchWeb('фраза с Retry-After', 213);
+        $elapsedMs = (microtime(true) - $startedAt) * 1000;
+
+        $this->assertGreaterThanOrEqual(800, $elapsedMs);
+        $this->assertLessThan(4000, $elapsedMs);
+        Http::assertSentCount(2);
     }
 
     #[Test]
