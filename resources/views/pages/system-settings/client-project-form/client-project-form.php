@@ -17,7 +17,6 @@ use App\Livewire\Forms\SystemSettings\ClientAndProjects\CreateClientProjectForm;
 use App\Livewire\Forms\SystemSettings\ClientAndProjects\ProjectBonusGuaranteeForm;
 use App\Livewire\Forms\SystemSettings\ClientAndProjects\ProjectUtmMappingForm;
 use App\Models\Agency;
-use App\Models\IntegrationProject;
 use App\Models\Project;
 use App\Models\ProjectFieldHistory;
 use App\Services\CallibriService;
@@ -587,6 +586,7 @@ class extends Component
 
     /**
      * Старый включённый список длиннее 200 можно оставить, если фразы в БД те же.
+     * Читаем через IntegrationService, как при открытии формы (в т.ч. двойной JSON).
      *
      * @param  list<array<string, mixed>>|array<int, mixed>  $regions
      */
@@ -601,12 +601,11 @@ class extends Component
             return false;
         }
 
-        $stored = IntegrationProject::query()
-            ->where('project_id', $projectId)
-            ->where('integration_id', $integrationId)
-            ->first();
+        $stored = $this->integrationService
+            ->getIntegrationSettingsForProject($projectId)
+            ->get($integrationId);
 
-        if ($stored === null || ! (bool) $stored->is_enabled) {
+        if ($stored === null || ! (bool) ($stored->isEnabled ?? false)) {
             return false;
         }
 
