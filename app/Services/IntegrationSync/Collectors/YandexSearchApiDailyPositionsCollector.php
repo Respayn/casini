@@ -197,6 +197,20 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                         $this->incompleteDays->mark($projectId, $dateKey);
                     }
                 } elseif (! $isIncomplete) {
+                    // Первый заход уже после смены даты: нет заказов и incomplete, но снимок нужен.
+                    if (
+                        ! $dayDone
+                        && ! $canOrderApi
+                        && $this->dayMissingRequiredPositions($taskIds, $dateKey, $maxPhrases)
+                    ) {
+                        $this->incompleteDays->mark($projectId, $dateKey);
+
+                        return IntegrationSyncResult::failure(
+                            'Срок снимка Search API истёк, позиции за день не получены.',
+                            requeue: false,
+                        );
+                    }
+
                     $this->upsertDailyAggregate($projectId, $dateKey);
                 }
             }
@@ -702,6 +716,25 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
         foreach ($dateKeys as $dateKey) {
             Cache::forget($this->dayDoneCacheKey($projectId, $dateKey, $settingsFingerprint));
         }
+    }
+
+    /**
+     * @param  list<int>  $taskIds
+     */
+    private function dayMissingRequiredPositions(array $taskIds, string $dateKey, int $maxPhrases): bool
+    {
+        if ($taskIds === []) {
+            return false;
+        }
+
+        $limitedIds = array_slice($taskIds, 0, max(1, $maxPhrases));
+        $withPosition = SerpPosition::query()
+            ->whereDate('check_date', $dateKey)
+            ->whereIn('serp_task_id', $limitedIds)
+            ->distinct()
+            ->count('serp_task_id');
+
+        return $withPosition < count($limitedIds);
     }
 
     private function upsertDailyAggregate(int $projectId, string $dateKey): void

@@ -1062,13 +1062,14 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
             'project_id' => $project->id,
             'date' => $staleDate,
         ]);
+        // now = 2 декабря 08:00 → «вчера» = 1 декабря; заказ ещё в TTL 12 ч.
         YandexSearchApiDeferredOrder::query()->create([
             'project_id' => $project->id,
             'serp_task_id' => $taskId,
             'check_date' => $staleDate,
             'operation_id' => 'op-stale-1',
             'status' => YandexSearchApiDeferredOrderStatus::Ordered,
-            'ordered_at' => Carbon::parse('2026-11-30 03:00:00', 'UTC'),
+            'ordered_at' => Carbon::parse('2026-12-01 22:00:00', 'UTC'),
         ]);
 
         $searchApi = Mockery::mock(YandexSearchApiService::class);
@@ -1084,8 +1085,8 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
-        // «Вчера» уже 1 декабря - целевой день старше вчера, новые заказы запрещены.
-        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        // Целевой день 30 ноября старше «вчера» (1 декабря) - новые заказы запрещены, опрос ещё можно.
+        Carbon::setTestNow(Carbon::parse('2026-12-02 08:00:00', 'UTC'));
         $result = app(YandexSearchApiDailyPositionsCollector::class)->collectRange(
             $project->id,
             Carbon::parse($staleDate, 'UTC'),
@@ -1141,7 +1142,7 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $searchApi->shouldReceive('fetchAsyncSearchResults')->never();
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
-        Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
+        Carbon::setTestNow(Carbon::parse('2026-12-02 08:00:00', 'UTC'));
         $result = app(YandexSearchApiDailyPositionsCollector::class)->collectRange(
             $project->id,
             Carbon::parse('2026-11-30', 'UTC'),
@@ -1152,6 +1153,60 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $this->assertFalse($result->requeue);
         $this->assertStringContainsString('истёк', (string) $result->error);
         $this->assertSame(0, SerpPosition::query()->count());
+    }
+
+    public function test_first_stale_night_run_without_orders_or_incomplete_fails(): void
+    {
+        config([
+            'services.yandex_search_api.api_key' => 'test-key',
+            'services.yandex_search_api.folder_id' => 'folder',
+            'services.yandex_search_api.deferred_order_window_force_open' => true,
+        ]);
+
+        Agency::query()->orderBy('id')->first()?->update(['time_zone' => 'UTC']);
+
+        $integration = Integration::query()->where('code', 'yandex_search_api')->firstOrFail();
+        $project = Project::factory()->create([
+            'is_active' => true,
+            'domain' => 'example.com',
+        ]);
+
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'regions' => [
+                    ['code' => 213, 'phrases' => ['фраза один']],
+                ],
+            ],
+        ]);
+
+        $searchApi = Mockery::mock(YandexSearchApiService::class);
+        $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->never();
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->never();
+        $this->app->instance(YandexSearchApiService::class, $searchApi);
+
+        // Первый заход после смены даты: нет заказов и нет incomplete.
+        Carbon::setTestNow(Carbon::parse('2026-12-02 08:00:00', 'UTC'));
+        $result = app(YandexSearchApiDailyPositionsCollector::class)->collectRange(
+            $project->id,
+            Carbon::parse('2026-11-30', 'UTC'),
+            Carbon::parse('2026-11-30', 'UTC'),
+        );
+
+        $this->assertFalse($result->ok);
+        $this->assertFalse($result->requeue);
+        $this->assertStringContainsString('истёк', (string) $result->error);
+        $this->assertSame(0, SerpPosition::query()->count());
+        $this->assertTrue(
+            YandexSearchApiIncompleteDay::query()
+                ->where('project_id', $project->id)
+                ->whereDate('date', '2026-11-30')
+                ->exists()
+        );
     }
 
     public function test_poll_429_keeps_existing_operation_id(): void
