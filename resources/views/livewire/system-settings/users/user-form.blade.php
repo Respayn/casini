@@ -127,7 +127,7 @@
 
                 <x-form.form-field>
                     <x-form.form-label
-                        tooltip="пароль должен состоять не менее чем из 6 символов и содержит латинские буквы и цифры"
+                        :tooltip="\App\Support\UserPasswordRules::MESSAGE_REGEX"
                     >
                         Новый пароль
                     </x-form.form-label>

@@ -11,11 +11,13 @@ final class UserPasswordRules
 
     public const RULE_MIN = 'min:6';
 
-    public const RULE_REGEX = 'regex:/^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d]{6,}$/';
+    public const PATTERN = '/^(?=.*[A-Za-z])(?=.*\d)[\x21-\x7E]{6,}$/';
+
+    public const RULE_REGEX = 'regex:'.self::PATTERN;
 
     public const MESSAGE_MIN = 'слишком короткий пароль';
 
-    public const MESSAGE_REGEX = 'пароль должен состоять не менее чем из 6 символов и содержать латинские буквы и цифры';
+    public const MESSAGE_REGEX = 'пароль должен состоять не менее чем из 6 символов и содержать латинские буквы и цифры (допускаются спецсимволы)';
 
     /**
      * @return list<string>
@@ -66,7 +68,7 @@ final class UserPasswordRules
 
     public static function isValid(string $password): bool
     {
-        return (bool) preg_match('/^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d]{6,}$/', $password);
+        return (bool) preg_match(self::PATTERN, $password);
     }
 
     public static function pairIsReady(string $password, string $confirmation): bool

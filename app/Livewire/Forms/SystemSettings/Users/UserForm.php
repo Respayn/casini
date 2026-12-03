@@ -124,7 +124,7 @@ class UserForm extends Form
             'login.unique' => 'Пользователь с таким логином уже существует',
             'password.required' => 'Поле пароль обязательно для заполнения',
             'password.min' => 'слишком короткий пароль',
-            'password.regex' => 'пароль должен состоять не менее чем из 6 символов и содержит латинские буквы и цифры',
+            'password.regex' => UserPasswordRules::MESSAGE_REGEX,
             'password_confirmation.required' => 'Поле повторите пароль обязательно для заполнения',
             'password_confirmation.min' => 'слишком короткий пароль',
             'password_confirmation.same' => 'пароли не совпадают',

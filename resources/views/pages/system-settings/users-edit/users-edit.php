@@ -9,6 +9,7 @@ use App\Services\RateService;
 use App\Services\RoleService;
 use App\Services\UserService;
 use App\Support\SystemSettingsSectionPermissions;
+use App\Support\UserPasswordRules;
 use App\Support\UserProfileAccess;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
@@ -122,7 +123,7 @@ class extends Component
         }
 
         return filled(trim((string) $this->form->current_password))
-            && (bool) preg_match('/^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d]{6,}$/', (string) $this->form->password)
+            && UserPasswordRules::isValid((string) $this->form->password)
             && $this->form->password === $this->form->password_confirmation;
     }
 

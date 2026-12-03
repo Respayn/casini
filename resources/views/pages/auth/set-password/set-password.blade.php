@@ -17,12 +17,12 @@
                             <x-form.form-label
                                 class="text-caption-text font-normal"
                                 required
-                                tooltip="пароль должен состоять не менее чем из 6 символов и содержит латинские буквы и цифры"
+                                :tooltip="\App\Support\UserPasswordRules::MESSAGE_REGEX"
                             >
                                 Пароль
                             </x-form.form-label>
                             <x-form.input-text
-                                wire:model="password"
+                                wire:model.live="password"
                                 wire:blur="validateField('password')"
                                 icon="icons.lock"
                                 type="password"
@@ -34,7 +34,7 @@
                                 Повторите пароль
                             </x-form.form-label>
                             <x-form.input-text
-                                wire:model="passwordConfirmation"
+                                wire:model.live="passwordConfirmation"
                                 wire:blur="validateField('passwordConfirmation')"
                                 icon="icons.lock"
                                 type="password"

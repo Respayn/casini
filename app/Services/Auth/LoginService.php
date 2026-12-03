@@ -7,6 +7,7 @@ use App\Mail\VerifyRegistrationMail;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\ValidationException;
@@ -18,9 +19,18 @@ class LoginService
      */
     public function attempt(string $loginOrEmail, string $password): User
     {
-        $user = $this->findByLoginOrEmail($loginOrEmail);
+        $identifier = trim($loginOrEmail);
+        $user = $this->findByLoginOrEmail($identifier);
 
         if ($user === null || ! Hash::check($password, $user->password)) {
+            Log::warning('Login failed', [
+                'reason' => $user === null ? 'user_not_found' : 'invalid_password',
+                'user_id' => $user?->id,
+                'identifier_type' => str_contains($identifier, '@') ? 'email' : 'login',
+                'identifier_length' => mb_strlen($identifier),
+                'password_length' => strlen($password),
+            ]);
+
             throw ValidationException::withMessages([
                 'userLogin' => __('auth.failed'),
             ]);
@@ -28,6 +38,11 @@ class LoginService
 
         if (! $user->is_active) {
             $status = $user->accountStatus();
+
+            Log::warning('Login failed', [
+                'reason' => $status->value,
+                'user_id' => $user->id,
+            ]);
 
             // Ключ error bag / session для баннера на login.blade.php (inactive | pending_email), не поле userLogin.
             throw ValidationException::withMessages([

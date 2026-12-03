@@ -7,9 +7,18 @@
         x-data="{
             widget: null,
             token: null,
+            initRetries: 0,
             init() {
                 const container = document.getElementById('{{ $captchaId }}');
-                if (!window.smartCaptcha || !container) {
+                if (!container) {
+                    return;
+                }
+
+                if (!window.smartCaptcha) {
+                    if (this.initRetries < 50) {
+                        this.initRetries++;
+                        setTimeout(() => this.init(), 100);
+                    }
                     return;
                 }
 
@@ -24,11 +33,23 @@
             },
             onExecuteCaptcha(event) {
                 if (event.detail.captchaId !== '{{ $captchaId }}') return;
+                if (this.widget === null || !window.smartCaptcha) {
+                    this.init();
+                    if (this.widget === null || !window.smartCaptcha) {
+                        $wire.set('captchaToken', '').then(() => {
+                            $wire.call('$refresh');
+                        });
+                        return;
+                    }
+                }
                 window.smartCaptcha.execute(this.widget);
             },
             onResetCaptcha(event) {
                 if (event.detail.captchaId !== '{{ $captchaId }}') return;
-                window.smartCaptcha.destroy(this.widget);
+                if (this.widget !== null && window.smartCaptcha) {
+                    window.smartCaptcha.destroy(this.widget);
+                    this.widget = null;
+                }
                 this.init();
             },
             dispatchSuccess() {

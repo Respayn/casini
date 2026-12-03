@@ -12,9 +12,16 @@ class UserPasswordRulesTest extends TestCase
     {
         $this->assertFalse(UserPasswordRules::isValid('Ab1'));
         $this->assertFalse(UserPasswordRules::isValid('abcdef'));
+        $this->assertFalse(UserPasswordRules::isValid('abcdef-'));
+        $this->assertFalse(UserPasswordRules::isValid('123456-'));
+        $this->assertFalse(UserPasswordRules::isValid('abc 123'));
+        $this->assertFalse(UserPasswordRules::isValid('пароль1'));
         $this->assertTrue(UserPasswordRules::isValid('abcdef1'));
+        $this->assertTrue(UserPasswordRules::isValid('Wecwyf-huhnuw-8nomgu'));
+        $this->assertTrue(UserPasswordRules::isValid('P@ssw0rd!_2026'));
         $this->assertFalse(UserPasswordRules::pairIsReady('abcdef1', 'abcdef2'));
         $this->assertTrue(UserPasswordRules::pairIsReady('abcdef1', 'abcdef1'));
+        $this->assertTrue(UserPasswordRules::pairIsReady('Wecwyf-huhnuw-8nomgu', 'Wecwyf-huhnuw-8nomgu'));
     }
 
     public function test_user_form_and_auth_screens_share_the_same_rule_set(): void

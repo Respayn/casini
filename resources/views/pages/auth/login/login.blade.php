@@ -65,7 +65,7 @@
                         Пароль
                     </x-form.form-label>
                     <x-form.input-text
-                        wire:model="password"
+                        wire:model.live="password"
                         wire:blur="validateField('password')"
                         icon="icons.lock"
                         type="password"
