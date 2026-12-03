@@ -108,7 +108,12 @@ class IntegrationManualRefreshProgress
 
     public static function searchApiHistoricalRefreshNote(): string
     {
-        return 'Позиции в поиске Яндекс отдаёт только за вчера и сегодня. Более ранние дни этой кнопкой не заполняются.';
+        return 'Данные по позициям обновляются только ночью.';
+    }
+
+    public static function searchApiNightOnlyRefreshNote(): string
+    {
+        return self::searchApiHistoricalRefreshNote();
     }
 
     /**

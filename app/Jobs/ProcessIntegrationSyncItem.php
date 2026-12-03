@@ -105,6 +105,12 @@ class ProcessIntegrationSyncItem implements ShouldQueue
             return;
         }
 
+        if ($result->deferRetry) {
+            $this->deferWithoutBurningAttempt($item, $result->error, $result->deferSeconds);
+
+            return;
+        }
+
         $shouldRequeue = $result->requeue
             && $item->attempts < IntegrationSyncDispatcher::MAX_ATTEMPTS;
 
@@ -166,6 +172,28 @@ class ProcessIntegrationSyncItem implements ShouldQueue
             error: $message,
             collector: (string) $item->collector,
         ));
+    }
+
+    private function deferWithoutBurningAttempt(
+        IntegrationSyncItem $item,
+        ?string $error,
+        int $deferSeconds,
+    ): void {
+        $item->update([
+            'status' => IntegrationSyncItemStatus::Pending,
+            'attempts' => max(0, (int) $item->attempts - 1),
+            'last_error' => $error,
+        ]);
+
+        SafeLogger::info('Integration sync item deferred', [
+            'item_id' => $item->id,
+            'project_id' => $item->project_id,
+            'defer_seconds' => $deferSeconds,
+            'attempts' => $item->fresh()->attempts,
+        ]);
+
+        ProcessIntegrationSyncItem::dispatch($item->id)
+            ->delay(now()->addSeconds(max(30, $deferSeconds)));
     }
 
     private function requeueToEnd(IntegrationSyncItem $item, ?string $error): void

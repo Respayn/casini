@@ -4,6 +4,8 @@ namespace Tests\Unit\Services;
 
 use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
+use App\Services\YandexSearchApi\YandexSearchApiDeferredPending;
+use App\Services\YandexSearchApi\YandexSearchApiNightWindowClosed;
 use App\Services\YandexSearchApi\YandexSearchApiRateLimitedException;
 use App\Services\YandexSearchApiService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -23,8 +25,11 @@ class YandexSearchApiServiceUnitTest extends TestCase
             'services.yandex_search_api.api_key' => 'test-key',
             'services.yandex_search_api.folder_id' => 'test-folder',
             'services.yandex_search_api.base_url' => 'https://searchapi.test/v2/web/search',
+            'services.yandex_search_api.async_url' => 'https://searchapi.test/v2/web/searchAsync',
+            'services.yandex_search_api.operations_base_url' => 'https://operation.test/operations',
             'services.yandex_search_api.min_interval_ms' => 0,
             'services.yandex_search_api.retry_backoff_ms' => 0,
+            'services.yandex_search_api.deferred_order_window_force_open' => true,
         ]);
 
         Cache::forget('yandex_search_api.rate_limit.next_at_ms');
@@ -280,5 +285,74 @@ XML;
         $this->assertSame(1, $parsed[0]['position']);
         $this->assertSame('https://a.ru', $parsed[0]['url']);
         $this->assertSame(2, $parsed[1]['position']);
+    }
+
+    #[Test]
+    public function test_search_web_async_returns_operation_id(): void
+    {
+        Http::fake([
+            'searchapi.test/v2/web/searchAsync' => Http::response(['id' => 'op-123'], 200),
+        ]);
+
+        $service = new YandexSearchApiService;
+        $operationId = $service->searchWebAsync('фраза', 213);
+
+        $this->assertSame('op-123', $operationId);
+    }
+
+    #[Test]
+    public function test_search_web_async_rejects_outside_night_window(): void
+    {
+        config(['services.yandex_search_api.deferred_order_window_force_open' => false]);
+        Carbon::setTestNow(Carbon::parse('2026-12-03 12:00:00', 'Europe/Moscow'));
+
+        $service = new YandexSearchApiService;
+
+        $this->expectException(YandexSearchApiNightWindowClosed::class);
+        $service->searchWebAsync('фраза', 213);
+    }
+
+    #[Test]
+    public function test_fetch_async_search_results_pending_and_done(): void
+    {
+        Http::fake([
+            'operation.test/operations/op-1' => Http::sequence()
+                ->push(['id' => 'op-1', 'done' => false], 200)
+                ->push([
+                    'id' => 'op-1',
+                    'done' => true,
+                    'response' => [
+                        'groups' => [
+                            ['documents' => [['url' => 'https://example.com', 'title' => 'Example']]],
+                        ],
+                    ],
+                ], 200),
+        ]);
+
+        $service = new YandexSearchApiService;
+
+        try {
+            $service->fetchAsyncSearchResults('op-1');
+            $this->fail('Expected deferred pending');
+        } catch (YandexSearchApiDeferredPending $e) {
+            $this->assertGreaterThan(0, $e->retryAfterSeconds);
+        }
+
+        $results = $service->fetchAsyncSearchResults('op-1');
+        $this->assertSame('https://example.com', $results[0]['url'] ?? null);
+    }
+
+    #[Test]
+    public function test_deferred_order_window_open_before_6_moscow(): void
+    {
+        config(['services.yandex_search_api.deferred_order_window_force_open' => false]);
+        $service = new YandexSearchApiService;
+
+        $this->assertTrue($service->isDeferredOrderWindowOpen(
+            Carbon::parse('2026-12-03 05:59:00', 'Europe/Moscow')->utc()
+        ));
+        $this->assertFalse($service->isDeferredOrderWindowOpen(
+            Carbon::parse('2026-12-03 06:00:00', 'Europe/Moscow')->utc()
+        ));
     }
 }

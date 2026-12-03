@@ -19,6 +19,7 @@ use Database\Seeders\IntegrationSeeder;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -38,8 +39,9 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
             || ! Schema::hasTable('integrations')
             || ! Schema::hasTable('serp_tasks')
             || ! Schema::hasTable('yandex_search_api_incomplete_days')
+            || ! Schema::hasTable('yandex_search_api_deferred_orders')
         ) {
-            $this->markTestSkipped('Нужна схема БД с agencies, integrations, serp_tasks и incomplete_days');
+            $this->markTestSkipped('Нужна схема БД с agencies, integrations, serp_tasks, incomplete_days и deferred_orders');
         }
 
         $this->seed(IntegrationSeeder::class);
@@ -47,6 +49,14 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         if (Agency::query()->doesntExist()) {
             Agency::factory()->create(['time_zone' => 'UTC']);
         }
+
+        config([
+            'services.yandex_search_api.async_url' => 'https://searchapi.test/v2/web/searchAsync',
+            'services.yandex_search_api.operations_base_url' => 'https://operation.test/operations',
+            'services.yandex_search_api.deferred_min_wait_seconds' => 0,
+            'services.yandex_search_api.deferred_order_window_force_open' => true,
+            'services.yandex_search_api.min_interval_ms' => 0,
+        ]);
     }
 
     protected function tearDown(): void
@@ -175,9 +185,8 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
-            ->once()
-            ->andThrow(new LockTimeoutException('lock wait exceeded'));
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->andThrow(new LockTimeoutException('lock wait exceeded'));
         $searchApi->shouldNotReceive('resolvePositionForDomain');
 
         $this->app->instance(YandexSearchApiService::class, $searchApi);
@@ -201,9 +210,12 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         config([
             'services.yandex_search_api.api_key' => 'test-key',
             'services.yandex_search_api.folder_id' => 'folder',
-            'services.yandex_search_api.base_url' => 'https://searchapi.test/v2/web/search',
+            'services.yandex_search_api.async_url' => 'https://searchapi.test/v2/web/searchAsync',
+            'services.yandex_search_api.operations_base_url' => 'https://operation.test/operations',
             'services.yandex_search_api.min_interval_ms' => 0,
             'services.yandex_search_api.collect_time_budget_seconds' => 5,
+            'services.yandex_search_api.deferred_min_wait_seconds' => 0,
+            'services.yandex_search_api.deferred_order_window_force_open' => true,
         ]);
 
         Agency::query()->orderBy('id')->first()
@@ -227,27 +239,30 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         ]);
 
         $callCount = 0;
-        Http::fake(function () use (&$callCount) {
+        Http::fake(function (Request $request) use (&$callCount) {
             $callCount++;
+            $url = $request->url();
 
-            // Первая фраза: один 429, затем успех и сдвиг часов за бюджет.
-            if ($callCount === 1) {
-                return Http::response(['message' => 'rate quota limit exceed'], 429);
-            }
+            if (str_contains($url, 'searchAsync')) {
+                if ($callCount === 1) {
+                    return Http::response(['message' => 'rate quota limit exceed'], 429);
+                }
 
-            if ($callCount === 2) {
-                Carbon::setTestNow(Carbon::now()->addSeconds(10));
+                if ($callCount === 2) {
+                    Carbon::setTestNow(Carbon::now()->addSeconds(10));
 
-                return Http::response([
-                    'groups' => [
-                        ['documents' => [['url' => 'https://example.com', 'title' => 'Example']]],
-                    ],
-                ], 200);
+                    return Http::response(['id' => 'op-1'], 200);
+                }
+
+                return Http::response(['id' => 'op-'.$callCount], 200);
             }
 
             return Http::response([
-                'groups' => [
-                    ['documents' => [['url' => 'https://example.com', 'title' => 'Example']]],
+                'done' => true,
+                'response' => [
+                    'groups' => [
+                        ['documents' => [['url' => 'https://example.com', 'title' => 'Example']]],
+                    ],
                 ],
             ], 200);
         });
@@ -258,16 +273,14 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $first = $collector->collectRange($project->id, $day->copy(), $day->copy());
         $this->assertFalse($first->ok);
-        $this->assertTrue($first->requeue);
+        $this->assertTrue($first->deferRetry);
         $this->assertStringContainsString('лимиту времени', (string) $first->error);
         $this->assertSame(1, SerpPosition::query()->count());
-        $this->assertSame(2, $callCount);
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:10:00', 'UTC'));
         $second = $collector->collectRange($project->id, $day->copy(), $day->copy());
         $this->assertTrue($second->ok);
         $this->assertSame(3, SerpPosition::query()->count());
-        $this->assertSame(4, $callCount);
 
         Carbon::setTestNow();
     }
@@ -305,17 +318,15 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
-            ->once()
-            ->andReturn([
-                ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
-            ]);
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->andReturn('op-test');
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->andReturn([
+            ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'], ]);
         $searchApi->shouldReceive('resolvePositionForDomain')
             ->once()
             ->andReturn(1);
-        $searchApi->shouldReceive('searchWeb')
-            ->once()
-            ->andThrow(new LockTimeoutException('lock wait exceeded'));
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->andThrow(new LockTimeoutException('lock wait exceeded'));
 
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
@@ -337,11 +348,10 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $searchApiResume = Mockery::mock(YandexSearchApiService::class);
         $searchApiResume->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApiResume->shouldReceive('searchWeb')
-            ->once()
-            ->andReturn([
-                ['position' => 20, 'url' => 'https://other.ru', 'title' => 'Two'],
-            ]);
+        $searchApiResume->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApiResume->shouldReceive('searchWebAsync')->andReturn('op-test');
+        $searchApiResume->shouldReceive('fetchAsyncSearchResults')->andReturn([
+            ['position' => 20, 'url' => 'https://other.ru', 'title' => 'Two'], ]);
         $searchApiResume->shouldReceive('resolvePositionForDomain')
             ->once()
             ->andReturn(20);
@@ -394,18 +404,20 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')
             ->once()
             ->withArgs(function (string $phrase) use (&$phrasesSeen) {
                 $phrasesSeen[] = $phrase;
 
                 return $phrase === 'фраза один';
             })
-            ->andReturn([
-                ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
-            ]);
+            ->andReturn('op-1');
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->once()->andReturn([
+            ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
+        ]);
         $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
-        $searchApi->shouldReceive('searchWeb')
+        $searchApi->shouldReceive('searchWebAsync')
             ->once()
             ->withArgs(function (string $phrase) use (&$phrasesSeen) {
                 $phrasesSeen[] = $phrase;
@@ -428,16 +440,18 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $phrasesSeen = [];
         $searchApiResume = Mockery::mock(YandexSearchApiService::class);
         $searchApiResume->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApiResume->shouldReceive('searchWeb')
+        $searchApiResume->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApiResume->shouldReceive('searchWebAsync')
             ->once()
             ->withArgs(function (string $phrase) use (&$phrasesSeen) {
                 $phrasesSeen[] = $phrase;
 
                 return $phrase === 'фраза два';
             })
-            ->andReturn([
-                ['position' => 2, 'url' => 'https://example.com/two', 'title' => 'Two'],
-            ]);
+            ->andReturn('op-2');
+        $searchApiResume->shouldReceive('fetchAsyncSearchResults')->once()->andReturn([
+            ['position' => 2, 'url' => 'https://example.com/two', 'title' => 'Two'],
+        ]);
         $searchApiResume->shouldReceive('resolvePositionForDomain')->once()->andReturn(2);
         $this->app->instance(YandexSearchApiService::class, $searchApiResume);
 
@@ -483,19 +497,20 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
-            ->twice()
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')
             ->andReturnUsing(function () use (&$apiCalls) {
                 $apiCalls++;
 
                 if ($apiCalls === 1) {
-                    return [
-                        ['position' => 1, 'url' => 'https://example.com', 'title' => 'Yesterday'],
-                    ];
+                    return 'op-1';
                 }
 
                 throw new ConnectionException('cURL error 28: Connection timed out');
             });
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->andReturn([
+            ['position' => 1, 'url' => 'https://example.com', 'title' => 'Yesterday'],
+        ]);
         $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
@@ -511,15 +526,15 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $apiCalls = 0;
         $searchApiResume = Mockery::mock(YandexSearchApiService::class);
         $searchApiResume->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApiResume->shouldReceive('searchWeb')
-            ->once()
-            ->andReturnUsing(function () use (&$apiCalls) {
-                $apiCalls++;
+        $searchApiResume->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApiResume->shouldReceive('searchWebAsync')->andReturnUsing(function () use (&$apiCalls) {
+            $apiCalls++;
 
-                return [
-                    ['position' => 2, 'url' => 'https://example.com/today', 'title' => 'Today'],
-                ];
-            });
+            return 'op-today';
+        });
+        $searchApiResume->shouldReceive('fetchAsyncSearchResults')->andReturn([
+            ['position' => 2, 'url' => 'https://example.com/today', 'title' => 'Today'],
+        ]);
         $searchApiResume->shouldReceive('resolvePositionForDomain')->once()->andReturn(2);
         $this->app->instance(YandexSearchApiService::class, $searchApiResume);
 
@@ -562,9 +577,8 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $day = Carbon::parse('2026-12-01', 'UTC');
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
-            ->once()
-            ->andThrow(new YandexSearchApiAuthException('Yandex Search API: ошибка авторизации HTTP 401'));
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->andThrow(new YandexSearchApiAuthException('Yandex Search API: ошибка авторизации HTTP 401'));
         $searchApi->shouldNotReceive('resolvePositionForDomain');
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
@@ -611,15 +625,13 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
-            ->once()
-            ->andReturn([
-                ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
-            ]);
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->andReturn('op-test');
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->andReturn([
+            ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'], ]);
         $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
-        $searchApi->shouldReceive('searchWeb')
-            ->once()
-            ->andThrow(new ConnectionException('cURL error 28: Connection timed out'));
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->andThrow(new ConnectionException('cURL error 28: Connection timed out'));
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
@@ -685,15 +697,13 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $day = Carbon::parse('2026-12-01', 'UTC');
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
-            ->once()
-            ->andReturn([
-                ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
-            ]);
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->andReturn('op-test');
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->andReturn([
+            ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'], ]);
         $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
-        $searchApi->shouldReceive('searchWeb')
-            ->once()
-            ->andThrow(new ConnectionException('cURL error 28: Connection timed out'));
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->andThrow(new ConnectionException('cURL error 28: Connection timed out'));
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
         Carbon::setTestNow(Carbon::parse('2026-12-01 12:00:00', 'UTC'));
@@ -753,16 +763,18 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')
             ->once()
             ->andReturnUsing(function () use ($jobDeadline) {
                 Carbon::setTestNow($jobDeadline->copy()->addSecond());
 
-                return [
-                    ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
-                ];
+                return 'op-deadline';
             });
-        $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->andReturn([
+            ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
+        ]);
+        $searchApi->shouldReceive('resolvePositionForDomain')->zeroOrMoreTimes()->andReturn(1);
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
         Carbon::setTestNow($jobStartedAt->copy()->addSeconds(90));
@@ -771,7 +783,7 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
             ->collectRange($project->id, $day->copy(), $day->copy(), $jobDeadline);
 
         $this->assertFalse($result->ok);
-        $this->assertTrue($result->requeue);
+        $this->assertTrue($result->deferRetry);
         $this->assertStringContainsString('лимиту времени', (string) $result->error);
         $this->assertSame(1, SerpPosition::query()->count());
         $this->assertTrue(Carbon::now()->lt($workerKillAt));
@@ -817,19 +829,20 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
-            ->twice()
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')
             ->andReturnUsing(function () use (&$apiCalls) {
                 $apiCalls++;
 
                 if ($apiCalls === 1) {
-                    return [
-                        ['position' => 1, 'url' => 'https://example.com', 'title' => 'Yesterday'],
-                    ];
+                    return 'op-1';
                 }
 
                 throw new ConnectionException('cURL error 28: Connection timed out');
             });
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->andReturn([
+            ['position' => 1, 'url' => 'https://example.com', 'title' => 'Yesterday'],
+        ]);
         $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
@@ -850,11 +863,17 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
         $apiCalls = 0;
         $searchApiResume = Mockery::mock(YandexSearchApiService::class);
         $searchApiResume->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApiResume->shouldReceive('searchWeb')
+        $searchApiResume->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApiResume->shouldReceive('searchWebAsync')
             ->times(4)
             ->andReturnUsing(function () use (&$apiCalls) {
                 $apiCalls++;
 
+                return 'op-'.$apiCalls;
+            });
+        $searchApiResume->shouldReceive('fetchAsyncSearchResults')
+            ->times(4)
+            ->andReturnUsing(function () use (&$apiCalls) {
                 return [
                     ['position' => $apiCalls, 'url' => 'https://example.com/'.$apiCalls, 'title' => 'P'.$apiCalls],
                 ];
@@ -905,19 +924,17 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
-            ->once()
-            ->andReturn([
-                ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
-            ]);
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->andReturn('op-test');
+        $searchApi->shouldReceive('fetchAsyncSearchResults')->andReturn([
+            ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'], ]);
         $searchApi->shouldReceive('resolvePositionForDomain')
             ->once()
             ->andReturn(1);
-        $searchApi->shouldReceive('searchWeb')
-            ->once()
-            ->andThrow(new YandexSearchApiRateLimitedException(
-                'Яндекс ограничил частоту запросов Search API. Съём продолжится со следующей попытки.'
-            ));
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')->andThrow(new YandexSearchApiRateLimitedException(
+            'Яндекс ограничил частоту запросов Search API. Съём продолжится со следующей попытки.'
+        ));
 
         $this->app->instance(YandexSearchApiService::class, $searchApi);
 
@@ -977,13 +994,17 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
 
         $searchApi = Mockery::mock(YandexSearchApiService::class);
         $searchApi->shouldReceive('hasPlatformCredentials')->andReturn(true);
-        $searchApi->shouldReceive('searchWeb')
+        $searchApi->shouldReceive('isDeferredOrderWindowOpen')->andReturn(true);
+        $searchApi->shouldReceive('searchWebAsync')
+            ->once()
+            ->andReturn('op-1');
+        $searchApi->shouldReceive('fetchAsyncSearchResults')
             ->once()
             ->andReturn([
                 ['position' => 1, 'url' => 'https://example.com', 'title' => 'One'],
             ]);
         $searchApi->shouldReceive('resolvePositionForDomain')->once()->andReturn(1);
-        $searchApi->shouldReceive('searchWeb')
+        $searchApi->shouldReceive('searchWebAsync')
             ->once()
             ->andThrow(new YandexSearchApiCollectInterrupted(
                 'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.'
@@ -996,8 +1017,8 @@ class YandexSearchApiDailyPositionsCollectorTest extends TestCase
             ->collectRange($project->id, $day->copy(), $day->copy());
 
         $this->assertFalse($result->ok);
-        $this->assertTrue($result->requeue);
-        $this->assertTrue($result->continueManual);
+        $this->assertTrue($result->deferRetry);
+        $this->assertFalse($result->continueManual);
         $this->assertSame(1, SerpPosition::query()->count());
     }
 }

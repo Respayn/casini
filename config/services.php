@@ -75,6 +75,11 @@ return [
         'test_token' => env('YANDEX_SEARCH_API_TEST_TOKEN'),
         'test_folder_id' => env('YANDEX_SEARCH_API_TEST_FOLDER_ID'),
         'base_url' => env('YANDEX_SEARCH_API_BASE_URL', 'https://searchapi.api.cloud.yandex.net/v2/web/search'),
+        'async_url' => env('YANDEX_SEARCH_API_ASYNC_URL', 'https://searchapi.api.cloud.yandex.net/v2/web/searchAsync'),
+        'operations_base_url' => env(
+            'YANDEX_SEARCH_API_OPERATIONS_BASE_URL',
+            'https://operation.api.cloud.yandex.net/operations'
+        ),
         'timeout' => (int) env('YANDEX_SEARCH_API_TIMEOUT', 30),
         'max_phrases_per_run' => (int) env('YANDEX_SEARCH_API_MAX_PHRASES', 200),
         // Яндекс: webSearchRequestsPerSecond = 1 на ключ; запас, чтобы два запроса не попали в одну секунду.
@@ -85,6 +90,14 @@ return [
         'lock_wait_seconds' => (int) env('YANDEX_SEARCH_API_LOCK_WAIT_SECONDS', 10),
         // Бюджет съёма одного проекта (сек). Запас до таймаута job 600 с.
         'collect_time_budget_seconds' => (int) env('YANDEX_SEARCH_API_COLLECT_TIME_BUDGET_SECONDS', 540),
+        // Минимальное ожидание отложенного заказа (док Яндекса: 5 минут).
+        'deferred_min_wait_seconds' => (int) env('YANDEX_SEARCH_API_DEFERRED_MIN_WAIT_SECONDS', 300),
+        // Хранение результата отложенного заказа (док Яндекса: 12 часов).
+        'deferred_result_ttl_hours' => (int) env('YANDEX_SEARCH_API_DEFERRED_RESULT_TTL_HOURS', 12),
+        // Пауза перед повторным опросом операции.
+        'deferred_poll_interval_seconds' => (int) env('YANDEX_SEARCH_API_DEFERRED_POLL_INTERVAL_SECONDS', 60),
+        // Только для тестов: считать окно заказов всегда открытым.
+        'deferred_order_window_force_open' => (bool) env('YANDEX_SEARCH_API_DEFERRED_WINDOW_FORCE_OPEN', false),
     ],
 
     'callibri' => [

@@ -90,9 +90,9 @@ class IntegrationSyncDispatcherTest extends TestCase
         $broken = $this->makeStubCollector('broken', function () {
             throw new \RuntimeException('missing callibri()');
         });
-        $searchApi = $this->makeStubCollector('yandex_search_api_daily_positions', true);
+        $ok = $this->makeStubCollector('callibri_daily_leads', true);
 
-        $dispatcher = new IntegrationSyncDispatcher([$broken, $searchApi]);
+        $dispatcher = new IntegrationSyncDispatcher([$broken, $ok]);
         $run = $dispatcher->startRun('2026-08-13', 'Asia/Yekaterinburg', '2026-08-12');
 
         $this->assertDatabaseMissing('integration_sync_items', [
@@ -102,6 +102,83 @@ class IntegrationSyncDispatcherTest extends TestCase
         $this->assertDatabaseHas('integration_sync_items', [
             'run_id' => $run->id,
             'project_id' => $project->id,
+            'collector' => 'callibri_daily_leads',
+            'status' => IntegrationSyncItemStatus::Pending->value,
+        ]);
+    }
+
+    public function test_start_run_excludes_yandex_search_api_collector(): void
+    {
+        Bus::fake();
+
+        $project = Project::factory()->create(['is_active' => true]);
+        $searchApi = $this->makeStubCollector('yandex_search_api_daily_positions', true);
+        $ok = $this->makeStubCollector('callibri_daily_leads', true);
+
+        $dispatcher = new IntegrationSyncDispatcher([$searchApi, $ok]);
+        $run = $dispatcher->startRun('2026-08-13', 'Asia/Yekaterinburg', '2026-08-12');
+
+        $this->assertDatabaseMissing('integration_sync_items', [
+            'run_id' => $run->id,
+            'collector' => 'yandex_search_api_daily_positions',
+        ]);
+        $this->assertDatabaseHas('integration_sync_items', [
+            'run_id' => $run->id,
+            'project_id' => $project->id,
+            'collector' => 'callibri_daily_leads',
+        ]);
+    }
+
+    public function test_dispatch_search_api_if_due_skips_yekaterinburg_evening_moscow(): void
+    {
+        Bus::fake();
+
+        $agency = Agency::query()->orderBy('id')->first();
+        if ($agency === null) {
+            Agency::factory()->create(['time_zone' => 'Asia/Yekaterinburg']);
+        } else {
+            $agency->update(['time_zone' => 'Asia/Yekaterinburg']);
+        }
+
+        $searchApi = $this->makeStubCollector('yandex_search_api_daily_positions', true);
+        $dispatcher = new IntegrationSyncDispatcher([$searchApi]);
+
+        // 00:01 Екатеринбург = 22:01 предыдущего дня по Москве - окно заказов закрыто
+        $stats = $dispatcher->dispatchSearchApiIfDue(Carbon::parse('2026-08-02 19:01:00', 'UTC'));
+
+        $this->assertSame(0, $stats['created']);
+        $this->assertDatabaseMissing('integration_sync_items', [
+            'collector' => 'yandex_search_api_daily_positions',
+        ]);
+    }
+
+    public function test_dispatch_search_api_if_due_appends_when_moscow_night_and_agency_ready(): void
+    {
+        Bus::fake();
+
+        $agency = Agency::query()->orderBy('id')->first();
+        if ($agency === null) {
+            Agency::factory()->create(['time_zone' => 'Europe/Moscow']);
+        } else {
+            $agency->update(['time_zone' => 'Europe/Moscow']);
+        }
+
+        Project::factory()->create(['is_active' => true]);
+
+        $searchApi = $this->makeStubCollector('yandex_search_api_daily_positions', true);
+        $other = $this->makeStubCollector('callibri_daily_leads', true);
+        $dispatcher = new IntegrationSyncDispatcher([$other, $searchApi]);
+
+        // 00:30 Москвы: общий run + Search API
+        $nowUtc = Carbon::parse('2026-08-02 21:30:00', 'UTC');
+        $run = $dispatcher->dispatchIfDue($nowUtc);
+        $this->assertNotNull($run);
+
+        $stats = $dispatcher->dispatchSearchApiIfDue($nowUtc);
+
+        $this->assertGreaterThan(0, $stats['created']);
+        $this->assertDatabaseHas('integration_sync_items', [
+            'run_id' => $run->id,
             'collector' => 'yandex_search_api_daily_positions',
             'status' => IntegrationSyncItemStatus::Pending->value,
         ]);

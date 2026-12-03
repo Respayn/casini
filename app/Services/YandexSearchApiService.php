@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
+use App\Services\YandexSearchApi\YandexSearchApiDeferredPending;
+use App\Services\YandexSearchApi\YandexSearchApiNightWindowClosed;
 use App\Services\YandexSearchApi\YandexSearchApiRateLimitedException;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Http\Client\RequestException;
@@ -17,6 +19,15 @@ use Illuminate\Support\Str;
 class YandexSearchApiService
 {
     private const DEFAULT_BASE_URL = 'https://searchapi.api.cloud.yandex.net/v2/web/search';
+
+    private const DEFAULT_ASYNC_URL = 'https://searchapi.api.cloud.yandex.net/v2/web/searchAsync';
+
+    private const DEFAULT_OPERATIONS_BASE_URL = 'https://operation.api.cloud.yandex.net/operations';
+
+    /** Ночные отложенные заказы: 00:00:00-05:59:59 Europe/Moscow. */
+    public const DEFERRED_ORDER_TIMEZONE = 'Europe/Moscow';
+
+    public const DEFERRED_ORDER_WINDOW_END_HOUR = 6;
 
     private const MAX_RESULTS = 100;
 
@@ -68,6 +79,17 @@ class YandexSearchApiService
         }
     }
 
+    public function isDeferredOrderWindowOpen(?Carbon $now = null): bool
+    {
+        if ((bool) config('services.yandex_search_api.deferred_order_window_force_open', false)) {
+            return true;
+        }
+
+        $moscow = ($now ?? Carbon::now('UTC'))->copy()->timezone(self::DEFERRED_ORDER_TIMEZONE);
+
+        return (int) $moscow->format('G') < self::DEFERRED_ORDER_WINDOW_END_HOUR;
+    }
+
     /**
      * @return list<array{position: int, url: string, title: string}>
      */
@@ -82,9 +104,124 @@ class YandexSearchApiService
 
         $results = max(1, min(self::MAX_RESULTS, $results));
         $baseUrl = (string) config('services.yandex_search_api.base_url', self::DEFAULT_BASE_URL);
-        $timeout = (int) config('services.yandex_search_api.timeout', 30);
+        $payload = $this->buildSearchPayload($phrase, $regionId, $folderId, $results);
 
-        $payload = [
+        $response = $this->postSearch($baseUrl, $apiKey, $payload, $phrase, $regionId, $deadline);
+
+        return $this->parseOrganicResults($response->json() ?? []);
+    }
+
+    /**
+     * Отложенный заказ: возвращает id операции Yandex Cloud.
+     */
+    public function searchWebAsync(
+        string $phrase,
+        int $regionId,
+        int $results = self::MAX_RESULTS,
+        ?Carbon $deadline = null,
+        ?Carbon $now = null,
+    ): string {
+        if (! $this->isDeferredOrderWindowOpen($now)) {
+            throw new YandexSearchApiNightWindowClosed(
+                'Окно ночных отложенных заказов Search API закрыто (до 06:00 по Москве).'
+            );
+        }
+
+        $this->validateCredentials();
+        [$apiKey, $folderId] = $this->resolveCredentials();
+
+        $results = max(1, min(self::MAX_RESULTS, $results));
+        $asyncUrl = (string) config('services.yandex_search_api.async_url', self::DEFAULT_ASYNC_URL);
+        $payload = $this->buildSearchPayload($phrase, $regionId, $folderId, $results);
+
+        $response = $this->postSearch($asyncUrl, $apiKey, $payload, $phrase, $regionId, $deadline);
+        $json = $response->json() ?? [];
+        $operationId = (string) ($json['id'] ?? '');
+
+        if ($operationId === '') {
+            throw new \RuntimeException(
+                'Yandex Search API: пустой id операции searchAsync: '.Str::limit($response->body(), 200)
+            );
+        }
+
+        return $operationId;
+    }
+
+    /**
+     * Забор результата отложенного заказа.
+     *
+     * @return list<array{position: int, url: string, title: string}>|null null = ещё не готово
+     */
+    public function fetchAsyncSearchResults(string $operationId, ?Carbon $deadline = null): ?array
+    {
+        $this->validateCredentials();
+        [$apiKey] = $this->resolveCredentials();
+
+        $base = rtrim(
+            (string) config('services.yandex_search_api.operations_base_url', self::DEFAULT_OPERATIONS_BASE_URL),
+            '/'
+        );
+        $timeout = (int) config('services.yandex_search_api.timeout', 30);
+        $this->ensureWithinDeadline($deadline);
+        $httpTimeout = $this->httpTimeoutSeconds($timeout, $deadline);
+
+        $response = Http::withHeaders([
+            'Authorization' => 'Api-Key '.$apiKey,
+        ])
+            ->timeout($httpTimeout)
+            ->acceptJson()
+            ->get($base.'/'.$operationId);
+
+        $status = $response->status();
+
+        if ($status === 401 || $status === 403) {
+            throw new YandexSearchApiAuthException(
+                'Yandex Search API: ошибка авторизации HTTP '.$status
+            );
+        }
+
+        if ($response->serverError()) {
+            throw new RequestException($response);
+        }
+
+        if (! $response->successful()) {
+            throw new \RuntimeException(
+                'Yandex Search API operation error HTTP '.$status.': '.Str::limit($response->body(), 200)
+            );
+        }
+
+        $json = $response->json() ?? [];
+        $done = (bool) ($json['done'] ?? false);
+
+        if (! $done) {
+            $pollSeconds = max(30, (int) config('services.yandex_search_api.deferred_poll_interval_seconds', 60));
+
+            throw new YandexSearchApiDeferredPending(
+                'Отложенный заказ Search API ещё выполняется.',
+                $pollSeconds,
+            );
+        }
+
+        if (isset($json['error']) && is_array($json['error'])) {
+            $message = (string) ($json['error']['message'] ?? 'Ошибка отложенного заказа Search API');
+
+            throw new \RuntimeException($message);
+        }
+
+        $payload = $json['response'] ?? [];
+        if (! is_array($payload)) {
+            $payload = [];
+        }
+
+        return $this->parseOrganicResults($payload);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildSearchPayload(string $phrase, int $regionId, ?string $folderId, int $results): array
+    {
+        return [
             'query' => [
                 'searchType' => 'SEARCH_TYPE_RU',
                 'queryText' => $phrase,
@@ -95,6 +232,20 @@ class YandexSearchApiService
                 'groupsOnPage' => $results,
             ],
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function postSearch(
+        string $url,
+        ?string $apiKey,
+        array $payload,
+        string $phrase,
+        int $regionId,
+        ?Carbon $deadline,
+    ): Response {
+        $timeout = (int) config('services.yandex_search_api.timeout', 30);
 
         for ($attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++) {
             $this->ensureWithinDeadline($deadline);
@@ -109,7 +260,7 @@ class YandexSearchApiService
             ])
                 ->timeout($httpTimeout)
                 ->acceptJson()
-                ->post($baseUrl, $payload);
+                ->post($url, $payload);
 
             if ($response->status() === 429) {
                 $this->deferRateLimitAfterThrottle($response);
@@ -118,6 +269,7 @@ class YandexSearchApiService
                     'phrase' => $phrase,
                     'region_id' => $regionId,
                     'attempt' => $attempt,
+                    'url' => $url,
                     'body' => Str::limit($response->body(), 500),
                 ]);
 
@@ -160,7 +312,7 @@ class YandexSearchApiService
                 );
             }
 
-            return $this->parseOrganicResults($response->json() ?? []);
+            return $response;
         }
 
         throw new \RuntimeException('Yandex Search API: исчерпаны попытки запроса');

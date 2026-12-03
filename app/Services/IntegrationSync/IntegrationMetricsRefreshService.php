@@ -7,6 +7,7 @@ use App\Data\IntegrationSync\IntegrationSyncResult;
 use App\Events\Notifications\IntegrationSyncFailed;
 use App\Jobs\RefreshReportIntegrationsJob;
 use App\Services\Channels\ChannelDirectMetricsService;
+use App\Services\IntegrationSync\Collectors\YandexSearchApiDailyPositionsCollector;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -359,6 +360,10 @@ class IntegrationMetricsRefreshService
         $applicable = [];
 
         foreach ($collectors as $collector) {
+            if ($collector->key() === YandexSearchApiDailyPositionsCollector::KEY) {
+                continue;
+            }
+
             try {
                 if ($collector->supportsProject($projectId)) {
                     $applicable[] = $collector;

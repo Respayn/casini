@@ -68,11 +68,15 @@ class IntegrationManualRefreshProgressTest extends TestCase
             IntegrationManualRefreshProgress::sharedFinishMessage(1),
         );
         $this->assertSame(
+            'Данные по позициям обновляются только ночью.',
+            IntegrationManualRefreshProgress::searchApiNightOnlyRefreshNote(),
+        );
+        $this->assertSame(
             'Данные в Каналах и Статистике обновлены. Ошибок: 1. '
-            .IntegrationManualRefreshProgress::searchApiHistoricalRefreshNote(),
+            .IntegrationManualRefreshProgress::searchApiNightOnlyRefreshNote(),
             IntegrationManualRefreshProgress::sharedFinishMessage(
                 1,
-                IntegrationManualRefreshProgress::searchApiHistoricalRefreshNote(),
+                IntegrationManualRefreshProgress::searchApiNightOnlyRefreshNote(),
             ),
         );
     }
