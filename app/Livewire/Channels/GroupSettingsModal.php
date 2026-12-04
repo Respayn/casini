@@ -16,10 +16,13 @@ class GroupSettingsModal extends Component
 
     public string $roundKopecks = 'Y';
 
-    public function mount($initialGrouping)
+    public bool $canEditReportSettings = true;
+
+    public function mount($initialGrouping, bool $canEditReportSettings = true)
     {
         $this->initialGrouping = $initialGrouping;
         $this->grouping = $initialGrouping;
+        $this->canEditReportSettings = $canEditReportSettings;
 
         $round = SharedProductFilters::resolveRoundKopecks(true) ? 'Y' : 'N';
         $this->initialRoundKopecks = $round;

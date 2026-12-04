@@ -9,19 +9,7 @@
                 <x-report.settings-gear :count="$this->reportSettingsDeviationCount" />
             </x-overlay.modal-trigger>
         </div>
-        <div class="flex items-center gap-2.5">
-            <x-button.button
-                href="{{ route('system-settings.clients-and-projects', ['createClient' => 1]) }}"
-                icon="icons.plus"
-                label="Добавить клиента"
-            />
-            <x-button.button
-                href="{{ route('system-settings.clients-and-projects.projects.manage') }}"
-                icon="icons.plus"
-                label="Добавить клиенто-проект"
-                variant="primary"
-            />
-        </div>
+        <x-report.add-clients-actions :can-edit="$this->canEditClientsAndProjects" />
     </div>
 
     {{-- Фильтры --}}
@@ -93,14 +81,10 @@
         @if (! $this->reportData->hasProjectRows())
             <div class="mt-20 flex flex-col items-center gap-4">
                 <span class="text-caption-text">Нет клиенто-проектов для отображения каналов</span>
-                <div>
-                    <x-button.button
-                        href="{{ route('system-settings.clients-and-projects.projects.manage') }}"
-                        icon="icons.plus"
-                        label="Добавить клиенто-проект"
-                        variant="primary"
-                    />
-                </div>
+                <x-report.add-clients-actions
+                    :can-edit="$this->canEditClientsAndProjects"
+                    :show-add-client="false"
+                />
             </div>
         @else
             <div x-data="{ expandedGroups: {} }">
@@ -297,7 +281,8 @@
     <x-report.refresh-all-confirm-modal />
 
     <livewire:channels.group-settings-modal
-        wire:key="group-settings-{{ $queryData->grouping->value }}-{{ \App\Support\SharedProductFilters::roundKopecks() ? 'Y' : 'N' }}"
+        wire:key="group-settings-{{ $queryData->grouping->value }}-{{ \App\Support\SharedProductFilters::roundKopecks() ? 'Y' : 'N' }}-{{ $this->canEditReportSettings ? 'edit' : 'read' }}"
         :initial-grouping="$queryData->grouping"
+        :can-edit-report-settings="$this->canEditReportSettings"
     />
 </x-report.refresh-navigation-guard>

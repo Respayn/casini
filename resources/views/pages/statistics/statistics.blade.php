@@ -9,12 +9,7 @@
                 <x-report.settings-gear :count="$this->reportSettingsDeviationCount" />
             </x-overlay.modal-trigger>
         </div>
-        <div class="flex items-center gap-2.5">
-            <x-button.button href="{{ route('system-settings.clients-and-projects', ['createClient' => 1]) }}" icon="icons.plus"
-                label="Добавить клиента" />
-            <x-button.button href="{{ route('system-settings.clients-and-projects.projects.manage') }}"
-                icon="icons.plus" label="Добавить клиенто-проект" variant="primary" />
-        </div>
+        <x-report.add-clients-actions :can-edit="$this->canEditClientsAndProjects" />
     </div>
 
     {{-- Фильтры --}}
@@ -86,14 +81,10 @@
         @if (! $this->reportData->hasProjectRows())
             <div class="mt-20 flex flex-col items-center gap-4">
                 <span class="text-caption-text">Нет клиенто-проектов для отображения статистики</span>
-                <div>
-                    <x-button.button
-                        href="{{ route('system-settings.clients-and-projects.projects.manage') }}"
-                        icon="icons.plus"
-                        label="Добавить клиенто-проект"
-                        variant="primary"
-                    />
-                </div>
+                <x-report.add-clients-actions
+                    :can-edit="$this->canEditClientsAndProjects"
+                    :show-add-client="false"
+                />
             </div>
         @else
             <div x-data="{ expandedGroups: {} }">
@@ -347,6 +338,7 @@
                         <div>
                             <x-form.select
                                 wire:model="queryData.highlightUnmetKpi"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
                                     ['label' => 'Да', 'value' => 'Y'],
                                     ['label' => 'Нет', 'value' => 'N', 'isDefault' => true],
@@ -360,6 +352,7 @@
                         <div>
                             <x-form.select
                                 wire:model="queryData.accumulateData"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
                                     ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
                                     ['label' => 'Нет', 'value' => 'N'],
@@ -373,6 +366,7 @@
                         <div>
                             <x-form.select
                                 wire:model="queryData.detailLevel"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
                                     ['label' => 'По дням', 'value' => 'by_day'],
                                     ['label' => 'По неделям', 'value' => 'by_week', 'isDefault' => true],
@@ -387,6 +381,7 @@
                         <div>
                             <x-form.select
                                 wire:model="queryData.grouping"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
                                     ['label' => 'Без группировки', 'value' => 'none', 'isDefault' => true],
                                     ['label' => 'По клиентам', 'value' => 'clients'],
@@ -401,6 +396,7 @@
                         <div>
                             <x-form.select
                                 wire:model="roundKopecks"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
                                     ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
                                     ['label' => 'Нет', 'value' => 'N'],
@@ -416,6 +412,7 @@
                         <div>
                             <x-form.select
                                 wire:model="queryData.treatMissingPlanAsUnmet"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
                                     ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
                                     ['label' => 'Нет', 'value' => 'N'],
@@ -426,13 +423,24 @@
                 </x-form.form>
 
                 <div class="mt-7 flex justify-between">
-                    <x-button
-                        icon="icons.check"
-                        label="Применить изменения для всех"
-                        variant="primary"
-                        wire:click="applyReportSettingsForAgency"
-                        x-on:click="$dispatch('modal-hide', { name: 'report-settings-modal' })"
-                    />
+                    <x-permissions.field-guard :enabled="$this->canEditReportSettings" :fill="false">
+                        @if ($this->canEditReportSettings)
+                            <x-button
+                                icon="icons.check"
+                                label="Применить изменения для всех"
+                                variant="primary"
+                                wire:click="applyReportSettingsForAgency"
+                                x-on:click="$dispatch('modal-hide', { name: 'report-settings-modal' })"
+                            />
+                        @else
+                            <x-button
+                                icon="icons.check"
+                                label="Применить изменения для всех"
+                                variant="primary"
+                                disabled
+                            />
+                        @endif
+                    </x-permissions.field-guard>
                     <x-button label="Отмена"
                         x-on:click="$dispatch('modal-hide', { name: 'report-settings-modal' }); $wire.dropSettingsSnapshot()" />
                 </div>

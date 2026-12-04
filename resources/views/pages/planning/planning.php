@@ -1,11 +1,14 @@
 <?php
 
 use App\Enums\ChannelReportGrouping;
+use App\Enums\PermissionGroup;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
 use App\Services\AgencyReportViewSettingsService;
+use App\Support\ClientsAndProjectsPermissions;
 use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
 use App\Support\SidebarProjectAccess;
+use App\Support\SystemSettingsSectionPermissions;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
@@ -95,6 +98,8 @@ new
 
         public function applyReportGrouping(): void
         {
+            SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::PLANNING, Auth::user());
+
             SharedProductFilters::rememberGrouping($this->groupingDraft);
             $this->grouping = SharedProductFilters::normalizeGrouping($this->groupingDraft);
             $this->groupingDraft = $this->grouping;
@@ -117,6 +122,18 @@ new
         public function reportSettingsDeviationCount(): int
         {
             return ReportSettingsDeviationCount::forGroupingOnly($this->grouping);
+        }
+
+        #[Computed]
+        public function canEditClientsAndProjects(): bool
+        {
+            return ClientsAndProjectsPermissions::userCanEdit(Auth::user());
+        }
+
+        #[Computed]
+        public function canEditReportSettings(): bool
+        {
+            return SystemSettingsSectionPermissions::userCanEdit(PermissionGroup::PLANNING, Auth::user());
         }
 
         #[Computed]

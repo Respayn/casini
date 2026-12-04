@@ -7,6 +7,7 @@
                     <div>
                         <x-form.select
                             wire:model="grouping"
+                            :disabled="! $canEditReportSettings"
                             :options="[
                                 ['label' => 'Без группировки', 'value' => 'none', 'isDefault' => true],
                                 ['label' => 'По клиентам', 'value' => 'clients'],
@@ -21,6 +22,7 @@
                     <div>
                         <x-form.select
                             wire:model="roundKopecks"
+                            :disabled="! $canEditReportSettings"
                             :options="[
                                 ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
                                 ['label' => 'Нет', 'value' => 'N'],
@@ -31,13 +33,24 @@
             </x-form.form>
 
             <div class="mt-7 flex justify-between">
-                <x-button
-                    icon="icons.check"
-                    label="Применить изменения для всех"
-                    variant="primary"
-                    wire:click="$parent.applyGrouping($wire.grouping, $wire.roundKopecks)"
-                    x-on:click="$dispatch('modal-hide', { name: 'group-settings-modal' })"
-                />
+                <x-permissions.field-guard :enabled="$canEditReportSettings" :fill="false">
+                    @if ($canEditReportSettings)
+                        <x-button
+                            icon="icons.check"
+                            label="Применить изменения для всех"
+                            variant="primary"
+                            wire:click="$parent.applyGrouping($wire.grouping, $wire.roundKopecks)"
+                            x-on:click="$dispatch('modal-hide', { name: 'group-settings-modal' })"
+                        />
+                    @else
+                        <x-button
+                            icon="icons.check"
+                            label="Применить изменения для всех"
+                            variant="primary"
+                            disabled
+                        />
+                    @endif
+                </x-permissions.field-guard>
                 <x-button wire:click="cancel" label="Отмена" />
             </div>
         </div>

@@ -224,6 +224,7 @@
                         <div>
                             <x-form.select
                                 wire:model="groupingDraft"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
                                     ['label' => 'Без группировки', 'value' => 'none', 'isDefault' => true],
                                     ['label' => 'По клиентам', 'value' => 'clients'],
@@ -235,13 +236,24 @@
                 </x-form.form>
 
                 <div class="mt-7 flex justify-between">
-                    <x-button
-                        icon="icons.check"
-                        label="Применить изменения для всех"
-                        variant="primary"
-                        wire:click="applyReportGrouping"
-                        x-on:click="$dispatch('modal-hide', { name: 'reports-report-settings-modal' })"
-                    />
+                    <x-permissions.field-guard :enabled="$this->canEditReportSettings" :fill="false">
+                        @if ($this->canEditReportSettings)
+                            <x-button
+                                icon="icons.check"
+                                label="Применить изменения для всех"
+                                variant="primary"
+                                wire:click="applyReportGrouping"
+                                x-on:click="$dispatch('modal-hide', { name: 'reports-report-settings-modal' })"
+                            />
+                        @else
+                            <x-button
+                                icon="icons.check"
+                                label="Применить изменения для всех"
+                                variant="primary"
+                                disabled
+                            />
+                        @endif
+                    </x-permissions.field-guard>
                     <x-button
                         label="Отмена"
                         wire:click="cancelReportSettings"

@@ -6,12 +6,15 @@ use App\Data\Statistics\StatisticsReportQueryData;
 use App\Data\TableReportColumnData;
 use App\Data\TableReportData;
 use App\Enums\ChannelReportGrouping;
+use App\Enums\PermissionGroup;
 use App\Livewire\Concerns\WithReportDataRefresh;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
 use App\Services\AgencyReportViewSettingsService;
 use App\Services\Statistics\StatisticsService;
+use App\Support\ClientsAndProjectsPermissions;
 use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
+use App\Support\SystemSettingsSectionPermissions;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Renderless;
@@ -107,6 +110,18 @@ class extends Component
         );
     }
 
+    #[Computed]
+    public function canEditClientsAndProjects(): bool
+    {
+        return ClientsAndProjectsPermissions::userCanEdit(Auth::user());
+    }
+
+    #[Computed]
+    public function canEditReportSettings(): bool
+    {
+        return SystemSettingsSectionPermissions::userCanEdit(PermissionGroup::STATISTICS, Auth::user());
+    }
+
     protected function afterSidebarProjectFilterChanged(): void
     {
         unset($this->reportData);
@@ -180,6 +195,8 @@ class extends Component
      */
     public function applyReportSettingsForAgency(): void
     {
+        SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::STATISTICS, Auth::user());
+
         if ($this->originalQueryData !== null
             && $this->queryData->detailLevel !== $this->originalQueryData->detailLevel) {
             $this->rebuildQueryDataForPeriod();

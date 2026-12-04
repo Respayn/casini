@@ -7,11 +7,14 @@ use App\Data\Channels\ChannelReportQueryData;
 use App\Data\TableReportColumnData;
 use App\Data\TableReportData;
 use App\Enums\ChannelReportGrouping;
+use App\Enums\PermissionGroup;
 use App\Livewire\Concerns\WithReportDataRefresh;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
 use App\Services\AgencyReportViewSettingsService;
+use App\Support\ClientsAndProjectsPermissions;
 use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
+use App\Support\SystemSettingsSectionPermissions;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Renderless;
@@ -95,6 +98,18 @@ class extends Component
             $this->queryData->grouping->value,
             SharedProductFilters::roundKopecks(),
         );
+    }
+
+    #[Computed]
+    public function canEditClientsAndProjects(): bool
+    {
+        return ClientsAndProjectsPermissions::userCanEdit(Auth::user());
+    }
+
+    #[Computed]
+    public function canEditReportSettings(): bool
+    {
+        return SystemSettingsSectionPermissions::userCanEdit(PermissionGroup::CHANNELS, Auth::user());
     }
 
     protected function afterSidebarProjectFilterChanged(): void
@@ -283,6 +298,8 @@ class extends Component
 
     public function applyGrouping($grouping, $roundKopecks = 'Y')
     {
+        SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::CHANNELS, Auth::user());
+
         $round = $roundKopecks !== 'N';
         SharedProductFilters::rememberGrouping((string) $grouping);
         SharedProductFilters::rememberRoundKopecks($round);
