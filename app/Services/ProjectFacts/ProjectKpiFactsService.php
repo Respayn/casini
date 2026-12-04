@@ -244,8 +244,12 @@ class ProjectKpiFactsService
      * Факт визитов/посетителей SEO за окно Статистики.
      * Для «Посетители» и диапазона больше одного дня - сохранённый итог периода, не сумма дней.
      */
-    public function seoVisitsForFactWindow(int $projectId, Carbon $from, Carbon $to): ?int
-    {
+    public function seoVisitsForFactWindow(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        bool $allowLegacyMonthlyTotal = true,
+    ): ?int {
         [$from, $to] = $this->clampPeriod($from, $to);
         if ($from->greaterThan($to)) {
             return null;
@@ -282,7 +286,7 @@ class ProjectKpiFactsService
             return $total;
         }
 
-        return $this->seoSearchEnginesSum($projectId, $from, $to, 'visits');
+        return $this->seoSearchEnginesSum($projectId, $from, $to, 'visits', $allowLegacyMonthlyTotal);
     }
 
     /**
@@ -545,8 +549,13 @@ class ProjectKpiFactsService
         return [$from, $to];
     }
 
-    private function seoSearchEnginesSum(int $projectId, Carbon $from, Carbon $to, string $column): ?int
-    {
+    private function seoSearchEnginesSum(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        string $column,
+        bool $allowLegacyMonthlyTotal = true,
+    ): ?int {
         $rows = $this->yandexMetrika->getSearchEnginesStats(
             $projectId,
             $this->toRange($from, $to),
@@ -575,7 +584,7 @@ class ProjectKpiFactsService
 
         // Только старый месячный итог: для одного дня / недели не подставляем.
         // Для полного месяца (или Word за месяц) - можно.
-        if ($monthSum === null) {
+        if (! $allowLegacyMonthlyTotal || $monthSum === null) {
             return null;
         }
 

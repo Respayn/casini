@@ -82,7 +82,7 @@ class ProjectKpiFactsSeoVisitsTest extends TestCase
         );
     }
 
-    public function test_month_grain_row_is_ignored_for_partial_period(): void
+    public function test_month_grain_row_requires_a_full_month_and_monthly_fallback(): void
     {
         $credentials = Mockery::mock(IntegrationProjectCredentials::class);
         $credentials->shouldReceive('settingsFor')
@@ -93,7 +93,7 @@ class ProjectKpiFactsSeoVisitsTest extends TestCase
 
         $metrika = Mockery::mock(YandexMetrikaRepositoryInterface::class);
         $metrika->shouldReceive('getSearchEnginesStats')
-            ->once()
+            ->times(3)
             ->andReturn([
                 YandexMetrikaSearchEnginesStats::restore([
                     'project_id' => 5,
@@ -114,6 +114,11 @@ class ProjectKpiFactsSeoVisitsTest extends TestCase
                 Carbon::parse('2026-09-07'),
             ),
         );
+        $start = Carbon::parse('2026-09-01');
+        $end = Carbon::parse('2026-09-30');
+
+        $this->assertSame(100, $service->seoVisitsForFactWindow(5, $start, $end));
+        $this->assertNull($service->seoVisitsForFactWindow(5, $start, $end, allowLegacyMonthlyTotal: false));
     }
 
     public function test_day_rows_exclude_month_grain_from_sum(): void

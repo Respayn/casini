@@ -956,7 +956,12 @@ class StatisticsService
                     ? null
                     : $this->sumLeadCountsForRange($leadsByDay, $factFrom, $factTo);
                 $visitsFact = $projectId !== null && $projectType === ProjectType::SEO_PROMOTION
-                    ? $this->projectKpiFacts->seoVisitsForFactWindow($projectId, $factFrom, $factTo)
+                    ? $this->projectKpiFacts->seoVisitsForFactWindow(
+                        $projectId,
+                        $factFrom,
+                        $factTo,
+                        allowLegacyMonthlyTotal: $detailLevel === StatisticsReportDetailLevel::BY_MONTH,
+                    )
                     : $this->sumLeadCountsForRange($visitsByDay, $factFrom, $factTo);
                 $conversionsFact = $this->sumLeadCountsForRange($conversionsByDay, $factFrom, $factTo);
                 $topPercentFact = $this->averageTopPercentForRange($topPercentsByDay, $factFrom, $factTo);
