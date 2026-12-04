@@ -137,7 +137,7 @@ class StatisticsFactWindowTest extends TestCase
     }
 
     #[Test]
-    public function fact_window_clamps_end_to_today_for_partial_future_week(): void
+    public function fact_window_clamps_end_to_yesterday_for_current_week(): void
     {
         $gridMonth = Carbon::parse('2026-11-01');
         $periodFrom = Carbon::parse('2026-11-01');
@@ -156,6 +156,40 @@ class StatisticsFactWindowTest extends TestCase
         $this->assertNotNull($window);
         [$from, $to] = $window;
         $this->assertSame('2026-11-01', $from->toDateString());
-        $this->assertSame('2026-11-27', $to->toDateString());
+        $this->assertSame('2026-11-26', $to->toDateString());
+    }
+
+    #[Test]
+    public function fact_window_for_today_is_empty_in_both_modes(): void
+    {
+        $today = Carbon::parse('2026-12-04');
+        $yesterday = Carbon::parse('2026-12-03');
+        $monthStart = Carbon::parse('2026-12-01');
+
+        foreach ([false, true] as $accumulate) {
+            $this->assertNull(StatisticsFactWindow::resolveForFact(
+                $today,
+                $today,
+                StatisticsReportDetailLevel::BY_DAY,
+                $monthStart,
+                $monthStart,
+                $accumulate,
+                $today,
+            ));
+
+            $window = StatisticsFactWindow::resolveForFact(
+                $yesterday,
+                $yesterday,
+                StatisticsReportDetailLevel::BY_DAY,
+                $monthStart,
+                $monthStart,
+                $accumulate,
+                $today,
+            );
+
+            $this->assertNotNull($window);
+            $this->assertSame($accumulate ? '2026-12-01' : '2026-12-03', $window[0]->toDateString());
+            $this->assertSame('2026-12-03', $window[1]->toDateString());
+        }
     }
 }

@@ -39,7 +39,7 @@ final class StatisticsFactWindow
     }
 
     /**
-     * Окно для факта: срез, который ещё не начался, пустой; конец не позже сегодня.
+     * Окно факта заканчивается не позднее вчерашнего дня.
      *
      * @return array{0: Carbon, 1: Carbon}|null
      */
@@ -52,9 +52,9 @@ final class StatisticsFactWindow
         bool $accumulate,
         Carbon $today,
     ): ?array {
-        $today = $today->copy()->startOfDay();
+        $lastFactDay = $today->copy()->startOfDay()->subDay();
 
-        if ($bucketFrom->copy()->startOfDay()->greaterThan($today)) {
+        if ($bucketFrom->copy()->startOfDay()->greaterThan($lastFactDay)) {
             return null;
         }
 
@@ -67,8 +67,8 @@ final class StatisticsFactWindow
             $accumulate,
         );
 
-        if ($to->greaterThan($today)) {
-            $to = $today->copy();
+        if ($to->greaterThan($lastFactDay)) {
+            $to = $lastFactDay;
         }
 
         if ($from->greaterThan($to)) {
