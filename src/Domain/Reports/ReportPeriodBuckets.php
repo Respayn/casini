@@ -63,6 +63,7 @@ final class ReportPeriodBuckets
         array $valuesByMonth,
         string $empty = '0',
         bool $sumTotal = true,
+        bool $requireComplete = false,
     ): array {
         $normalized = [];
         foreach ($valuesByMonth as $month => $value) {
@@ -71,7 +72,7 @@ final class ReportPeriodBuckets
 
         $series = [];
         foreach ($this->items as $bucket) {
-            $series[] = $this->bucketValue($bucket, $normalized, $empty, $sumTotal);
+            $series[] = $this->bucketValue($bucket, $normalized, $empty, $sumTotal, $requireComplete);
         }
 
         return $series;
@@ -85,6 +86,7 @@ final class ReportPeriodBuckets
         array $valuesByMonth,
         string $empty,
         bool $sumTotal,
+        bool $requireComplete,
     ): string {
         $sum = 0.0;
         $hasNumber = false;
@@ -104,6 +106,10 @@ final class ReportPeriodBuckets
                 $sum += (float) $value;
                 $hasNumber = true;
             }
+        }
+
+        if ($requireComplete && count($matched) !== count((new DateTimeRange($bucket->start, $bucket->end))->monthKeys())) {
+            return $empty;
         }
 
         if ($sumTotal) {

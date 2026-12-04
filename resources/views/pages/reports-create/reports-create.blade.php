@@ -56,8 +56,9 @@
                             :unavailable-tooltip="\App\Services\Reports\ReportMonthAvailability::UNAVAILABLE_TOOLTIP"
                         />
                     </div>
-                    @if ($this->availablePeriodMonths === [])
+                    @if ($this->firstUnavailablePeriodMonth !== null)
                         <span class="text-warning-red mt-2 block text-[12px]">
+                            Недоступен месяц {{ $this->firstUnavailablePeriodMonth }}.
                             {{ \App\Services\Reports\ReportMonthAvailability::UNAVAILABLE_TOOLTIP }}
                         </span>
                     @endif

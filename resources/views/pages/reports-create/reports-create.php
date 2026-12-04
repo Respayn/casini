@@ -171,7 +171,6 @@ class extends Component
             $this->to = $this->from->copy();
         }
 
-        $this->clampPeriodToAvailable();
         $this->reportingMonth = $this->to->format('Y-m');
     }
 
@@ -187,30 +186,6 @@ class extends Component
         $this->reportingMonth = $this->to->format('Y-m');
     }
 
-    private function clampPeriodToAvailable(): void
-    {
-        if ($this->projectId === null) {
-            return;
-        }
-
-        $allowed = $this->allowedPeriodMonthKeys();
-        if ($allowed === []) {
-            return;
-        }
-
-        if (! in_array($this->from->format('Y-m'), $allowed, true)) {
-            $this->from = $this->monthFromKey($this->lastAllowedPeriodMonthKey($allowed));
-        }
-
-        if (! in_array($this->to->format('Y-m'), $allowed, true)) {
-            $this->to = $this->monthFromKey($this->lastAllowedPeriodMonthKey($allowed));
-        }
-
-        if ($this->from->greaterThan($this->to)) {
-            $this->to = $this->from->copy();
-        }
-    }
-
     private function lastAvailablePeriodMonth(): ?Carbon
     {
         $months = $this->availablePeriodMonths;
@@ -221,38 +196,11 @@ class extends Component
         return $this->monthFromKey((string) end($months));
     }
 
-    /**
-     * @param  list<string>  $allowed
-     */
-    private function lastAllowedPeriodMonthKey(array $allowed): string
-    {
-        return (string) end($allowed);
-    }
-
     private function monthFromKey(string $yearMonth): Carbon
     {
         return Carbon::createFromFormat('Y-m', $yearMonth)
             ->startOfMonth()
             ->startOfDay();
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function allowedPeriodMonthKeys(): array
-    {
-        $months = $this->availablePeriodMonths;
-
-        if ($this->editingReportId !== null && $this->initialSnapshot !== []) {
-            foreach (['from', 'to'] as $edge) {
-                $saved = $this->initialSnapshot[$edge] ?? null;
-                if (is_string($saved) && $saved !== '' && ! in_array($saved, $months, true)) {
-                    $months[] = $saved;
-                }
-            }
-        }
-
-        return $months;
     }
 
     private function applySidebarProjectSelection(): void
@@ -400,14 +348,30 @@ class extends Component
     }
 
     #[Computed]
+    public function firstUnavailablePeriodMonth(): ?string
+    {
+        $range = new DateTimeRange(
+            $this->from->copy()->startOfMonth()->toDateTimeImmutable(),
+            $this->to->copy()->endOfMonth()->toDateTimeImmutable(),
+        );
+
+        foreach ($range->monthKeys() as $month) {
+            if (! in_array($month, $this->availablePeriodMonths, true)) {
+                return $month;
+            }
+        }
+
+        return null;
+    }
+
+    #[Computed]
     public function canSubmit(): bool
     {
-        $hasPeriod = $this->availablePeriodMonths !== [] || $this->editingReportId !== null;
-
         return $this->projectId !== null
             && $this->templateId !== null
             && filled($this->format)
-            && $hasPeriod;
+            && $this->from->lte($this->to)
+            && $this->firstUnavailablePeriodMonth === null;
     }
 
     #[Computed]
@@ -521,14 +485,9 @@ class extends Component
             );
         }
 
-        $this->clampPeriodToPresent();
-
-        $allowedMonths = $this->allowedPeriodMonthKeys();
-        if (
-            ! in_array($this->from->format('Y-m'), $allowedMonths, true)
-            || ! in_array($this->to->format('Y-m'), $allowedMonths, true)
-        ) {
-            $this->addError('from', ReportMonthAvailability::UNAVAILABLE_TOOLTIP);
+        unset($this->availablePeriodMonths, $this->firstUnavailablePeriodMonth);
+        if ($this->firstUnavailablePeriodMonth !== null) {
+            $this->addError('from', 'Недоступен месяц '.$this->firstUnavailablePeriodMonth.'. '.ReportMonthAvailability::UNAVAILABLE_TOOLTIP);
 
             return;
         }

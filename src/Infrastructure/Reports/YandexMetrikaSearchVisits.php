@@ -44,6 +44,7 @@ final class YandexMetrikaSearchVisits
             $metric,
             $period?->start ?? new DateTimeImmutable('0001-01-01'),
             $period?->end ?? new DateTimeImmutable('9999-12-31'),
+            requireFullMonths: $period !== null,
         );
     }
 
@@ -67,7 +68,7 @@ final class YandexMetrikaSearchVisits
     {
         $totals = self::totals($stats, $period);
         $fact = $totals['total'];
-        $missing = $period !== null && self::monthly($stats, $period) === [];
+        $missing = $period !== null && array_diff($period->monthKeys(), array_keys(self::monthly($stats, $period))) !== [];
 
         return [
             'ym.search_visits.yandex' => $missing ? '' : (string) $totals['yandex'],

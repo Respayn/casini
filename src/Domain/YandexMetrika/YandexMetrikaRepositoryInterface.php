@@ -88,6 +88,8 @@ interface YandexMetrikaRepositoryInterface
     /**
      * Сохраняет число одной цели по поисковику за месяц.
      */
+    public function invalidateSearchEngineGoalMonth(int $projectId, string $month): void;
+
     public function upsertSearchEngineGoal(
         int $projectId,
         string $searchEngine,

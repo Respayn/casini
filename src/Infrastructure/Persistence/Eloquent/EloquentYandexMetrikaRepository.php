@@ -162,7 +162,8 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
     public function getSearchEngineGoals(int $projectId, DateTimeRange $period): array
     {
         $query = EloquentYandexMetrikaSearchEngineGoal::query()
-            ->where('project_id', '=', $projectId);
+            ->where('project_id', '=', $projectId)
+            ->where('month_confirmed', true);
 
         if ($period->start !== null) {
             $query->where('month', '>=', $period->start->format('Y-m-01'));
@@ -240,6 +241,14 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
     /**
      * {@inheritdoc}
      */
+    public function invalidateSearchEngineGoalMonth(int $projectId, string $month): void
+    {
+        EloquentYandexMetrikaSearchEngineGoal::query()
+            ->where('project_id', $projectId)
+            ->where('month', $month)
+            ->update(['month_confirmed' => false]);
+    }
+
     public function upsertSearchEngineGoal(
         int $projectId,
         string $searchEngine,
@@ -260,6 +269,7 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
             [
                 'goal_name' => $goalName,
                 'conversions' => $conversions,
+                'month_confirmed' => true,
             ]
         );
     }

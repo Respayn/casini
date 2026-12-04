@@ -8,6 +8,7 @@ use App\Models\YandexDirectDailySpending;
 use App\Models\YandexSearchApiDailyTopPercent;
 use App\Services\ProjectFacts\ProjectKpiFactsService;
 use Illuminate\Support\Carbon;
+use Src\Domain\ValueObjects\Kpi;
 use Src\Domain\ValueObjects\ProjectType;
 
 /**
@@ -81,6 +82,21 @@ class ReportMonthAvailability
         $lastMonth = $today->copy()->startOfMonth()->startOfDay();
 
         while ($cursor->lte($lastMonth)) {
+            if ($project->project_type === ProjectType::SEO_PROMOTION) {
+                $lastDay = $cursor->copy()->endOfMonth()->toDateString();
+                $primaryFact = match ($project->kpi) {
+                    Kpi::TRAFFIC => $visitsByDay[$lastDay] ?? null,
+                    Kpi::POSITIONS => $topPercentsByDay[$lastDay] ?? null,
+                    default => null,
+                };
+                if (is_numeric($primaryFact) && $cursor->copy()->endOfMonth()->lt($today)) {
+                    $months[] = $cursor->format('Y-m');
+                }
+                $cursor->addMonth();
+
+                continue;
+            }
+
             $result = $calculator->calculate(
                 $project,
                 $cursor,

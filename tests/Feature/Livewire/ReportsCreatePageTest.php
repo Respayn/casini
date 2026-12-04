@@ -109,6 +109,8 @@ class ReportsCreatePageTest extends TestCase
             ->set('to', Carbon::parse('2026-10-01'));
 
         $this->assertTrue($component->get('isMultiMonthPeriod'));
+        $this->assertSame('2026-04', $component->get('firstUnavailablePeriodMonth'));
+        $this->assertFalse($component->get('canSubmit'));
         $this->assertSame('months', $component->get('columnGrouping'));
         $this->assertSame('newest_first', $component->get('dateSort'));
         $this->assertSame('2026-10', $component->get('reportingMonth'));
@@ -206,6 +208,8 @@ class ReportsCreatePageTest extends TestCase
         $this->assertSame('2026-09-01', $component->get('from')->toDateString());
         $this->assertSame('2026-09-01', $component->get('to')->toDateString());
         $this->assertTrue($component->get('isEditing'));
+        $this->assertSame('2026-09', $component->get('firstUnavailablePeriodMonth'));
+        $component->call('create')->assertHasErrors(['from']);
         $this->assertFalse($component->get('hasPendingChanges'));
         $this->assertSame('months', $component->get('columnGrouping'));
         $this->assertSame('newest_first', $component->get('dateSort'));

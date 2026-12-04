@@ -59,12 +59,12 @@ class ProjectKpiFactsSeoVisitsTest extends TestCase
             5 => [
                 'first' => ['visits' => 10, 'conversions' => null],
                 'three' => ['visits' => 23, 'conversions' => null],
-                'closing' => ['visits' => 23, 'conversions' => 17],
+                'closing' => ['visits' => 100, 'conversions' => 17],
             ],
             6 => [
                 'first' => ['visits' => null, 'conversions' => null],
                 'three' => ['visits' => 0, 'conversions' => null],
-                'closing' => ['visits' => 0, 'conversions' => 17],
+                'closing' => ['visits' => null, 'conversions' => 17],
             ],
         ], $result['windows']);
     }

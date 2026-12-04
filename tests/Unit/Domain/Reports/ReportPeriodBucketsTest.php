@@ -69,6 +69,14 @@ class ReportPeriodBucketsTest extends TestCase
         $this->assertSame(['2025', '2026'], $buckets->labels());
     }
 
+    public function test_quarter_value_requires_each_month_in_the_selected_range(): void
+    {
+        $buckets = ReportPeriodBuckets::make($this->period('2026-10-01', '2026-11-30'), ReportColumnGrouping::Quarters);
+
+        $this->assertSame([''], $buckets->seriesFromMonthly(['2026-10' => 100], '', true, requireComplete: true));
+        $this->assertSame(['100'], $buckets->seriesFromMonthly(['2026-10' => 100, '2026-11' => 0], '', true, requireComplete: true));
+    }
+
     public function test_series_sums_visits_and_keeps_last_month_for_percents(): void
     {
         $buckets = ReportPeriodBuckets::make(

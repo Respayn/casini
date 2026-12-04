@@ -258,6 +258,12 @@ class YandexMetrikaReportsSync
             $engines = [YandexMetrikaSearchEngine::YANDEX->value, YandexMetrikaSearchEngine::GOOGLE->value];
 
             foreach ($this->monthsInRange($from, $to) as $month) {
+                $lastDay = Carbon::parse($month)->endOfMonth()->toDateString();
+                $this->repository->invalidateSearchEngineGoalMonth($projectId, $month);
+                if ($from->toDateString() > $month || $to->toDateString() < $lastDay) {
+                    continue;
+                }
+
                 foreach ($engines as $engine) {
                     foreach ($goalIds as $goalId) {
                         $this->repository->upsertSearchEngineGoal(

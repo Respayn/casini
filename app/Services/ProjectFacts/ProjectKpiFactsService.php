@@ -280,6 +280,7 @@ class ProjectKpiFactsService
                 foreach (['visits', 'conversions'] as $metric) {
                     $facts['windows'][$projectId][$key][$metric] = $this->sumSeoRows(
                         $rows, $windowFrom, $windowTo, $metric, $allowLegacyMonthlyTotal || $key === 'closing',
+                        requireFullMonths: $key === 'closing' || str_starts_with($key, 'month_'),
                     );
                 }
             }
@@ -294,8 +295,8 @@ class ProjectKpiFactsService
         $rows = $this->yandexMetrika->getSearchEnginesStats($projectId, $this->toRange($from, $to));
 
         return [
-            'visits' => array_map('array_sum', SearchEngineMonthlyFacts::byMonth($rows, 'visits', $from, $to)),
-            'conversions' => array_map('array_sum', SearchEngineMonthlyFacts::byMonth($rows, 'conversions', $from, $to)),
+            'visits' => array_map('array_sum', SearchEngineMonthlyFacts::byMonth($rows, 'visits', $from, $to, requireFullMonths: true)),
+            'conversions' => array_map('array_sum', SearchEngineMonthlyFacts::byMonth($rows, 'conversions', $from, $to, requireFullMonths: true)),
         ];
     }
 
@@ -579,9 +580,9 @@ class ProjectKpiFactsService
     }
 
     /** @param list<YandexMetrikaSearchEnginesStats> $rows */
-    private function sumSeoRows(array $rows, Carbon $from, Carbon $to, string $column, bool $allowLegacyMonthlyTotal): ?int
+    private function sumSeoRows(array $rows, Carbon $from, Carbon $to, string $column, bool $allowLegacyMonthlyTotal, bool $requireFullMonths = false): ?int
     {
-        return SearchEngineMonthlyFacts::total(SearchEngineMonthlyFacts::byMonth($rows, $column, $from, $to, $allowLegacyMonthlyTotal));
+        return SearchEngineMonthlyFacts::total(SearchEngineMonthlyFacts::byMonth($rows, $column, $from, $to, $allowLegacyMonthlyTotal, $requireFullMonths));
     }
 
     private function toRange(Carbon $from, Carbon $to): DateTimeRange

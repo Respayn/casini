@@ -27,6 +27,7 @@ class YandexMetrikaSearchEngineGoal extends Model
         'goal_name',
         'month',
         'conversions',
+        'month_confirmed',
     ];
 
     protected $casts = [

@@ -11,13 +11,17 @@ final class SearchEngineMonthlyFacts
      * @param  'visits'|'conversions'  $metric
      * @return array<string, array<string, int>>
      */
-    public static function byMonth(array $rows, string $metric, DateTimeInterface $from, DateTimeInterface $to, bool $allowLegacy = true): array
+    public static function byMonth(array $rows, string $metric, DateTimeInterface $from, DateTimeInterface $to, bool $allowLegacy = true, bool $requireFullMonths = false): array
     {
         $daily = [];
+        $coveredDates = [];
         $legacy = [];
+        $start = $from->format('Y-m-d');
+        $end = $to->format('Y-m-d');
         foreach ($rows as $row) {
             $date = $row->getMonth();
-            if ($date->format('Y-m-d') < $from->format('Y-m-d') || $date->format('Y-m-d') > $to->format('Y-m-d')) {
+            $day = $date->format('Y-m-d');
+            if ($day < $start || $day > $end) {
                 continue;
             }
 
@@ -30,14 +34,25 @@ final class SearchEngineMonthlyFacts
             $engine = $row->getSearchEngine();
             $value = $metric === 'visits' ? $row->getVisits() : $row->getConversions();
             if ($row->getGrain() === 'month') {
-                if ($allowLegacy && $from->format('Y-m-d') <= $month.'-01' && $to->format('Y-m-d') >= $date->format('Y-m-t')) {
+                if ($allowLegacy && $start <= $month.'-01' && $end >= $date->format('Y-m-t')) {
                     $legacy[$month][$engine] = ($legacy[$month][$engine] ?? 0) + $value;
                 }
 
                 continue;
             }
 
+            $coveredDates[$month][$day] = (int) $date->format('t');
             $daily[$month][$engine] = ($daily[$month][$engine] ?? 0) + $value;
+        }
+
+        if ($requireFullMonths) {
+            foreach ($coveredDates as $month => $days) {
+                $dayCount = reset($days);
+                $last = $month.'-'.$dayCount;
+                if ($start <= $month.'-01' && $end >= $last && count($days) !== $dayCount) {
+                    unset($daily[$month]);
+                }
+            }
         }
 
         return $daily + $legacy;
