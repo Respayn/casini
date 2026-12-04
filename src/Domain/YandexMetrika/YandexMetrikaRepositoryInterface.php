@@ -85,6 +85,12 @@ interface YandexMetrikaRepositoryInterface
     public function getVisitsPeriodTotal(int $projectId, string $report, string $periodFrom, string $periodTo): ?int;
 
     /**
+     * @param  list<int>  $projectIds
+     * @return array<int, array<string, array<string, int>>>
+     */
+    public function getVisitsPeriodTotalsForProjects(array $projectIds, string $report, DateTimeRange $period): array;
+
+    /**
      * Сохраняет итог уникальных посетителей за период.
      */
     public function upsertVisitsPeriodTotal(

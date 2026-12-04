@@ -25,6 +25,49 @@ class ProjectKpiFactsSeoVisitsTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_statistics_loads_project_facts_in_batches_and_uses_exact_user_totals(): void
+    {
+        $integrations = collect();
+        $credentials = Mockery::mock(IntegrationProjectCredentials::class);
+        $credentials->shouldReceive('integrationFromMap')->with($integrations, 5, 'yandex_metrika')->once()->andReturnNull();
+        $credentials->shouldReceive('integrationFromMap')->with($integrations, 6, 'yandex_metrika')->once()->andReturn((object) [
+            'settings' => ['visits_metric' => 'users'],
+        ]);
+        $row = fn (int $projectId, string $date, MetrikaStatsGrain $grain, int $visits) => YandexMetrikaSearchEnginesStats::restore([
+            'project_id' => $projectId,
+            'search_engine' => 'yandex',
+            'month' => $date,
+            'grain' => $grain->value,
+            'visits' => $visits,
+            'conversions' => 0,
+        ]);
+        $repository = Mockery::mock(YandexMetrikaRepositoryInterface::class);
+        $repository->shouldReceive('getSearchEnginesStatsForProjects')->with([5, 6], Mockery::any())->once()->andReturn([
+            $row(5, '2026-09-01', MetrikaStatsGrain::Month, 100),
+            $row(5, '2026-09-01', MetrikaStatsGrain::Day, 10),
+            $row(5, '2026-09-02', MetrikaStatsGrain::Day, 12),
+            $row(6, '2026-09-01', MetrikaStatsGrain::Day, 7),
+            $row(6, '2026-09-02', MetrikaStatsGrain::Day, 6),
+        ]);
+        $repository->shouldReceive('getVisitsPeriodTotalsForProjects')
+            ->with([6], YandexMetrikaReportsSync::VISITS_SEARCH_ENGINES, Mockery::any())
+            ->once()->andReturn([6 => ['2026-09-01' => ['2026-09-02' => 9]]]);
+
+        $first = Carbon::parse('2026-09-01');
+        $second = Carbon::parse('2026-09-02');
+        $third = Carbon::parse('2026-09-03');
+        $result = $this->makeService($credentials, $repository)->seoFactsForStatistics(
+            [5, 6], $integrations, $first, $third,
+            ['first' => [$first, $first], 'two' => [$first, $second], 'three' => [$first, $third]],
+            allowLegacyMonthlyTotal: false,
+        );
+
+        $this->assertSame([
+            5 => ['first' => 10, 'two' => 22, 'three' => 22],
+            6 => ['first' => 7, 'two' => 9, 'three' => null],
+        ], $result['windowVisits']);
+    }
+
     public function test_unique_users_period_uses_stored_total_not_sum_of_days(): void
     {
         $credentials = Mockery::mock(IntegrationProjectCredentials::class);

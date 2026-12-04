@@ -238,6 +238,27 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
         return $value === null ? null : (int) $value;
     }
 
+    public function getVisitsPeriodTotalsForProjects(array $projectIds, string $report, DateTimeRange $period): array
+    {
+        if ($projectIds === []) {
+            return [];
+        }
+
+        $rows = EloquentYandexMetrikaVisitsPeriodTotal::query()
+            ->whereIn('project_id', $projectIds)
+            ->where('report', $report)
+            ->when($period->start, fn ($query, $date) => $query->where('period_from', '>=', $date->format('Y-m-d')))
+            ->when($period->end, fn ($query, $date) => $query->where('period_to', '<=', $date->format('Y-m-d')))
+            ->get(['project_id', 'period_from', 'period_to', 'value']);
+
+        $totals = [];
+        foreach ($rows as $row) {
+            $totals[(int) $row->project_id][$row->period_from->toDateString()][$row->period_to->toDateString()] = (int) $row->value;
+        }
+
+        return $totals;
+    }
+
     /**
      * {@inheritdoc}
      */

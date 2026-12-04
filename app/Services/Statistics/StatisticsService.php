@@ -220,23 +220,48 @@ class StatisticsService
         $spendingsByProject = $this->loadDirectDailySpendings($projects, $spendFrom, $spendTo, $query->includeVat);
         $leadsByProject = $this->loadLeadsByProject($projects, $spendFrom, $spendTo);
         $topPercentsByProject = $this->loadSearchApiDailyTopPercents($projects, $spendFrom, $spendTo);
-        $visitsByProject = $this->loadVisitsByProject($projects, $spendFrom, $spendTo);
-        $conversionsByProject = $this->loadConversionsByProject($projects, $spendFrom, $spendTo);
+        $today = Carbon::today();
+        $windows = [];
+        foreach ($this->buildFactBuckets($query->detailLevel, $gridMonth, $query->dateFrom, $query->dateTo) as $key => [$bucketFrom, $bucketTo]) {
+            $window = StatisticsFactWindow::resolveForFact(
+                $bucketFrom,
+                $bucketTo,
+                $query->detailLevel,
+                $gridMonth,
+                $query->dateFrom,
+                $this->accumulateData,
+                $today,
+            );
+            if ($window !== null) {
+                $windows[$key] = $window;
+            }
+        }
+        $seo = $this->projectKpiFacts->seoFactsForStatistics(
+            $projects->where('project_type', ProjectType::SEO_PROMOTION)->pluck('id')->map(fn ($id) => (int) $id)->values()->all(),
+            $integrations,
+            $spendFrom,
+            $spendTo,
+            $windows,
+            $query->detailLevel === StatisticsReportDetailLevel::BY_MONTH,
+        );
+        $visitsByProject = $this->loadVisitsByProject($projects, $spendFrom, $spendTo, $seo['visits']);
+        $conversionsByProject = $seo['conversions'];
+        $seoVisitsByWindow = $seo['windowVisits'];
 
         // TODO: разнести логику по соответствующим классам
         if ($query->grouping === ChannelReportGrouping::PROJECT_TYPE) {
-            return $this->createReportGroupedByProjectType($clients, $projects, $users, $integrations, $query->detailLevel, $gridMonth, $query->dateFrom, $query->dateTo, $plans, $spendingsByProject, $leadsByProject, $topPercentsByProject, $visitsByProject, $conversionsByProject);
+            return $this->createReportGroupedByProjectType($clients, $projects, $users, $integrations, $query->detailLevel, $gridMonth, $query->dateFrom, $query->dateTo, $plans, $spendingsByProject, $leadsByProject, $topPercentsByProject, $visitsByProject, $conversionsByProject, $seoVisitsByWindow);
         }
 
         if ($query->grouping === ChannelReportGrouping::CLIENTS) {
-            return $this->createReportGroupedByClients($clients, $projects, $users, $integrations, $query->detailLevel, $gridMonth, $query->dateFrom, $query->dateTo, $plans, $spendingsByProject, $leadsByProject, $topPercentsByProject, $visitsByProject, $conversionsByProject);
+            return $this->createReportGroupedByClients($clients, $projects, $users, $integrations, $query->detailLevel, $gridMonth, $query->dateFrom, $query->dateTo, $plans, $spendingsByProject, $leadsByProject, $topPercentsByProject, $visitsByProject, $conversionsByProject, $seoVisitsByWindow);
         }
 
         if ($query->grouping === ChannelReportGrouping::TOOLS) {
-            return $this->createReportGroupedByTools($clients, $projects, $users, $integrations, $query->detailLevel, $gridMonth, $query->dateFrom, $query->dateTo, $plans, $spendingsByProject, $leadsByProject, $topPercentsByProject, $visitsByProject, $conversionsByProject);
+            return $this->createReportGroupedByTools($clients, $projects, $users, $integrations, $query->detailLevel, $gridMonth, $query->dateFrom, $query->dateTo, $plans, $spendingsByProject, $leadsByProject, $topPercentsByProject, $visitsByProject, $conversionsByProject, $seoVisitsByWindow);
         }
 
-        return $this->createFlatReport($clients, $projects, $users, $integrations, $query->detailLevel, $gridMonth, $query->dateFrom, $query->dateTo, $plans, $spendingsByProject, $leadsByProject, $topPercentsByProject, $visitsByProject, $conversionsByProject);
+        return $this->createFlatReport($clients, $projects, $users, $integrations, $query->detailLevel, $gridMonth, $query->dateFrom, $query->dateTo, $plans, $spendingsByProject, $leadsByProject, $topPercentsByProject, $visitsByProject, $conversionsByProject, $seoVisitsByWindow);
     }
 
     private function createFlatReport(
@@ -254,6 +279,7 @@ class StatisticsService
         array $topPercentsByProject = [],
         array $visitsByProject = [],
         array $conversionsByProject = [],
+        array $seoVisitsByWindow = [],
     ): TableReportData {
         $report = new TableReportData;
 
@@ -324,7 +350,7 @@ class StatisticsService
                     $topPercentsByProject[$project->id] ?? [],
                     $visitsByProject[$project->id] ?? [],
                     $conversionsByProject[$project->id] ?? [],
-                    (int) $project->id,
+                    $seoVisitsByWindow[$project->id] ?? [],
                 )
             ));
             $rows->push($row);
@@ -357,6 +383,7 @@ class StatisticsService
         array $topPercentsByProject = [],
         array $visitsByProject = [],
         array $conversionsByProject = [],
+        array $seoVisitsByWindow = [],
     ): TableReportData {
         $report = new TableReportData;
         $seoGroup = new TableReportGroupData;
@@ -430,7 +457,7 @@ class StatisticsService
                     $topPercentsByProject[$project->id] ?? [],
                     $visitsByProject[$project->id] ?? [],
                     $conversionsByProject[$project->id] ?? [],
-                    (int) $project->id,
+                    $seoVisitsByWindow[$project->id] ?? [],
                 )
             ));
 
@@ -492,6 +519,7 @@ class StatisticsService
         array $topPercentsByProject = [],
         array $visitsByProject = [],
         array $conversionsByProject = [],
+        array $seoVisitsByWindow = [],
     ): TableReportData {
         $report = new TableReportData;
 
@@ -524,7 +552,7 @@ class StatisticsService
                     $topPercentsByProject[$project->id] ?? [],
                     $visitsByProject[$project->id] ?? [],
                     $conversionsByProject[$project->id] ?? [],
-                    (int) $project->id,
+                    $seoVisitsByWindow[$project->id] ?? [],
                 );
 
                 $row->data = new Collection(array_merge(
@@ -565,7 +593,7 @@ class StatisticsService
                         $topPercentsByProject[$project->id] ?? [],
                         $visitsByProject[$project->id] ?? [],
                         $conversionsByProject[$project->id] ?? [],
-                        (int) $project->id,
+                        $seoVisitsByWindow[$project->id] ?? [],
                     )
                 ));
 
@@ -612,6 +640,7 @@ class StatisticsService
         array $topPercentsByProject = [],
         array $visitsByProject = [],
         array $conversionsByProject = [],
+        array $seoVisitsByWindow = [],
     ): TableReportData {
         $report = new TableReportData;
 
@@ -655,7 +684,7 @@ class StatisticsService
                     $topPercentsByProject[$project->id] ?? [],
                     $visitsByProject[$project->id] ?? [],
                     $conversionsByProject[$project->id] ?? [],
-                    (int) $project->id,
+                    $seoVisitsByWindow[$project->id] ?? [],
                 );
 
                 $row->data = new Collection(array_merge(
@@ -696,7 +725,7 @@ class StatisticsService
                         $topPercentsByProject[$project->id] ?? [],
                         $visitsByProject[$project->id] ?? [],
                         $conversionsByProject[$project->id] ?? [],
-                        (int) $project->id,
+                        $seoVisitsByWindow[$project->id] ?? [],
                     )
                 ));
 
@@ -788,7 +817,7 @@ class StatisticsService
                     $topPercentsByProject[$project->id] ?? [],
                     $visitsByProject[$project->id] ?? [],
                     $conversionsByProject[$project->id] ?? [],
-                    (int) $project->id,
+                    $seoVisitsByWindow[$project->id] ?? [],
                 )
             ));
 
@@ -906,7 +935,7 @@ class StatisticsService
         array $topPercentsByDay = [],
         array $visitsByDay = [],
         array $conversionsByDay = [],
-        ?int $projectId = null,
+        array $seoVisitsByWindow = [],
     ): array {
         $parameters = $this->projectPlanService->getKpiParametersSchemaForStatistics($projectType, $kpi);
         $budgetIndex = $this->resolveAdvertisingBudgetParameterIndex($projectType, $kpi);
@@ -955,13 +984,8 @@ class StatisticsService
                 $leadsFact = $leadsIndex === null
                     ? null
                     : $this->sumLeadCountsForRange($leadsByDay, $factFrom, $factTo);
-                $visitsFact = $projectId !== null && $projectType === ProjectType::SEO_PROMOTION
-                    ? $this->projectKpiFacts->seoVisitsForFactWindow(
-                        $projectId,
-                        $factFrom,
-                        $factTo,
-                        allowLegacyMonthlyTotal: $detailLevel === StatisticsReportDetailLevel::BY_MONTH,
-                    )
+                $visitsFact = $projectType === ProjectType::SEO_PROMOTION
+                    ? ($seoVisitsByWindow[$key] ?? null)
                     : $this->sumLeadCountsForRange($visitsByDay, $factFrom, $factTo);
                 $conversionsFact = $this->sumLeadCountsForRange($conversionsByDay, $factFrom, $factTo);
                 $topPercentFact = $this->averageTopPercentForRange($topPercentsByDay, $factFrom, $factTo);
@@ -1254,6 +1278,7 @@ class StatisticsService
         Collection $projects,
         Carbon $from,
         Carbon $to,
+        ?array $seoVisitsByDay = null,
     ): array {
         $contextIds = [];
         $seoIds = [];
@@ -1268,7 +1293,7 @@ class StatisticsService
 
         $map = $this->projectKpiFacts->directClicksByDayForProjects($contextIds, $from, $to);
 
-        foreach ($this->seoDailyMetricForProjects($seoIds, $from, $to, 'visits') as $projectId => $byDay) {
+        foreach (($seoVisitsByDay ?? $this->seoDailyMetricForProjects($seoIds, $from, $to, 'visits')) as $projectId => $byDay) {
             if ($byDay !== []) {
                 $map[$projectId] = $byDay;
             }
