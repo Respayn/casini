@@ -26,7 +26,7 @@
 
     {{-- Фильтры --}}
     @php
-        $reportLoadingTargets = 'queryData.showInactive, queryData.includeVat, queryData.dateFrom, queryData.dateTo, applySettingsSnapshot, onSidebarProjectSelected, onSidebarProjectCleared, clearSidebarProjectFilter';
+        $reportLoadingTargets = 'queryData.showInactive, queryData.includeVat, queryData.dateFrom, queryData.dateTo, applySettingsSnapshot, applyReportSettingsForAgency, onSidebarProjectSelected, onSidebarProjectCleared, clearSidebarProjectFilter';
         $lockRefreshSlice = $isReportDataRefreshing && ! $isAutomaticDataRefresh;
         $lockRefreshSliceTitle = 'Пока идёт обновление данных, НДС и период менять нельзя';
     @endphp
@@ -429,7 +429,7 @@
                         icon="icons.check"
                         label="Применить изменения для всех"
                         variant="primary"
-                        wire:click="applySettingsSnapshot"
+                        wire:click="applyReportSettingsForAgency"
                         x-on:click="$dispatch('modal-hide', { name: 'report-settings-modal' })"
                     />
                     <x-button label="Отмена"

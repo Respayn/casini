@@ -132,14 +132,25 @@ class StatisticsService
             : null;
     }
 
-    public function saveUserSettings(int $userId, StatisticsReportQueryData $settings, ?int $agencyId = null): void
+    /**
+     * Настройки пользователя (период, НДС, неактивные, колонки). Без записи на агентство.
+     */
+    public function saveUserSettings(int $userId, StatisticsReportQueryData $settings): void
     {
         $this->reportUserSettingsRepository->saveStatisticsSettings($userId, $settings->toJson());
+    }
 
+    /**
+     * Модалка «Настроить отчет»: KPI, накопление, детализация, группировка, «нет плана».
+     */
+    public function saveAgencyModalSettings(StatisticsReportQueryData $settings, ?int $agencyId = null): void
+    {
         $agencyId ??= $this->currentAgencyId();
-        if ($agencyId !== null) {
-            $this->agencySettingsRepository->save($agencyId, $settings->agencyModalSettings());
+        if ($agencyId === null) {
+            return;
         }
+
+        $this->agencySettingsRepository->save($agencyId, $settings->agencyModalSettings());
     }
 
     public function getReportData(StatisticsReportQueryData $query, ?int $projectId = null): TableReportData

@@ -143,9 +143,28 @@ class extends Component
     }
 
     /**
-     * Применяет изменения в настройках столбцов / отчёта
+     * «Настроить столбцы» → только этому пользователю (как в Каналах).
      */
     public function applySettingsSnapshot(): void
+    {
+        $pinnedField = $this->pinnedGroupingColumnField();
+        if ($pinnedField !== null) {
+            $this->queryData->columns->each(function (TableReportColumnData $col) use ($pinnedField): void {
+                if ($col->field === $pinnedField) {
+                    $col->isVisible = true;
+                }
+            });
+        }
+
+        $this->originalQueryData = null;
+        $this->originalRoundKopecks = null;
+        unset($this->reportData, $this->visibleColumns);
+    }
+
+    /**
+     * «Настроить отчет» → «Применить изменения для всех» на агентство.
+     */
+    public function applyReportSettingsForAgency(): void
     {
         if ($this->originalQueryData !== null
             && $this->queryData->detailLevel !== $this->originalQueryData->detailLevel) {
@@ -164,6 +183,7 @@ class extends Component
             grouping: $this->queryData->grouping->value,
             roundKopecks: $round,
         );
+        $this->statisticsService->saveAgencyModalSettings($this->queryData);
 
         $pinnedField = $this->pinnedGroupingColumnField();
         if ($pinnedField !== null) {
