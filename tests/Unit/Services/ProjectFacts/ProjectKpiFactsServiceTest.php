@@ -11,6 +11,7 @@ use App\Models\YandexMetrikaGoalUtm;
 use App\Models\YandexMetrikaSearchEnginesStats;
 use App\Models\YandexSearchApiDailyTopPercent;
 use App\Repositories\CallibriLeadRepository;
+use App\Repositories\IntegrationRepository;
 use App\Repositories\YandexSearchApiDailyTopPercentRepository;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
 use App\Services\ProjectFacts\ProjectKpiFactsService;
@@ -137,22 +138,30 @@ class ProjectKpiFactsServiceTest extends TestCase
             'utm_campaign' => '300',
         ]);
 
-        $credentials = Mockery::mock(IntegrationProjectCredentials::class);
-        $credentials->shouldReceive('hasEnabled')->with($project->id, 'callibri')->andReturn(true);
-        $credentials->shouldReceive('hasEnabled')->with($project->id, 'yandex_metrika')->andReturn(true);
-        $credentials->shouldReceive('settingsFor')->with($project->id, 'callibri')->andReturn([
-            'utm_filter_mode' => 'source',
-            'utm_source' => 'yandex',
-            'appeals_type' => ['all'],
-            'lead_cost' => 'all',
-        ]);
-        $credentials->shouldReceive('settingsFor')->with($project->id, 'yandex_metrika')->andReturn([
-            'reports' => ['goals_utm' => true],
-            'utm_filter_mode' => 'source',
-            'utm_source' => 'yandex',
-        ]);
+        $integrations = Mockery::mock(IntegrationRepository::class);
+        $integrations->shouldReceive('getActiveIntegrationsMappedByProjects')
+            ->with([$project->id])
+            ->andReturn(collect([$project->id => collect([
+                (object) [
+                    'integration' => (object) ['code' => 'callibri'],
+                    'settings' => [
+                        'utm_filter_mode' => 'source',
+                        'utm_source' => 'yandex',
+                        'appeals_type' => ['all'],
+                        'lead_cost' => 'all',
+                    ],
+                ],
+                (object) [
+                    'integration' => (object) ['code' => 'yandex_metrika'],
+                    'settings' => [
+                        'reports' => ['goals_utm' => true],
+                        'utm_filter_mode' => 'source',
+                        'utm_source' => 'yandex',
+                    ],
+                ],
+            ])]));
 
-        $service = $this->makeService($credentials);
+        $service = $this->makeService(new IntegrationProjectCredentials($integrations));
         $byDay = $service->leadsByDay(
             $project->id,
             Carbon::parse('2026-10-01'),
@@ -187,7 +196,9 @@ class ProjectKpiFactsServiceTest extends TestCase
             'conversions' => 60,
         ]);
 
-        $service = $this->makeService(Mockery::mock(IntegrationProjectCredentials::class));
+        $credentials = Mockery::mock(IntegrationProjectCredentials::class);
+        $credentials->shouldReceive('settingsFor')->with($project->id, 'yandex_metrika')->andReturn([]);
+        $service = $this->makeService($credentials);
 
         $this->assertSame(
             45.0,
