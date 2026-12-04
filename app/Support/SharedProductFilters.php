@@ -34,38 +34,40 @@ class SharedProductFilters
     /**
      * Округлять копейки в Каналах и Статистике. По умолчанию да.
      */
-    public static function resolveRoundKopecks(bool $pageValue = true): bool
+    public static function resolveRoundKopecks(bool $pageValue = true, ?int $agencyId = null): bool
     {
-        return self::resolve(self::ROUND_KOPECKS_KEY, $pageValue);
+        return self::resolve(self::scopedKey(self::ROUND_KOPECKS_KEY, $agencyId), $pageValue);
     }
 
     /**
      * Текущий выбор для показа сумм (без записи в сессию). Нет ключа - да.
      */
-    public static function roundKopecks(): bool
+    public static function roundKopecks(?int $agencyId = null): bool
     {
-        if (! session()->has(self::ROUND_KOPECKS_KEY)) {
+        $key = self::scopedKey(self::ROUND_KOPECKS_KEY, $agencyId);
+        if (! session()->has($key)) {
             return true;
         }
 
-        return (bool) session(self::ROUND_KOPECKS_KEY);
+        return (bool) session($key);
     }
 
     /**
      * Общая группировка отчётов: none | clients | project_type.
      * Если в сессии ещё нет - берём значение экрана и запоминаем.
      */
-    public static function resolveGrouping(string $pageValue): string
+    public static function resolveGrouping(string $pageValue, ?int $agencyId = null): string
     {
         $pageValue = self::normalizeGrouping($pageValue);
+        $key = self::scopedKey(self::GROUPING_KEY, $agencyId);
 
-        if (! session()->has(self::GROUPING_KEY)) {
-            session([self::GROUPING_KEY => $pageValue]);
+        if (! session()->has($key)) {
+            session([$key => $pageValue]);
 
             return $pageValue;
         }
 
-        return self::normalizeGrouping((string) session(self::GROUPING_KEY));
+        return self::normalizeGrouping((string) session($key));
     }
 
     public static function rememberShowInactive(bool $value): void
@@ -78,14 +80,34 @@ class SharedProductFilters
         session([self::INCLUDE_VAT_KEY => $value]);
     }
 
-    public static function rememberGrouping(string $value): void
+    public static function rememberGrouping(string $value, ?int $agencyId = null): void
     {
-        session([self::GROUPING_KEY => self::normalizeGrouping($value)]);
+        session([self::scopedKey(self::GROUPING_KEY, $agencyId) => self::normalizeGrouping($value)]);
     }
 
-    public static function rememberRoundKopecks(bool $value): void
+    public static function rememberRoundKopecks(bool $value, ?int $agencyId = null): void
     {
-        session([self::ROUND_KOPECKS_KEY => $value]);
+        session([self::scopedKey(self::ROUND_KOPECKS_KEY, $agencyId) => $value]);
+    }
+
+    public static function forgetAgencyReportView(?int $agencyId = null): void
+    {
+        session()->forget([
+            self::scopedKey(self::GROUPING_KEY, $agencyId),
+            self::scopedKey(self::ROUND_KOPECKS_KEY, $agencyId),
+        ]);
+    }
+
+    private static function scopedKey(string $baseKey, ?int $agencyId = null): string
+    {
+        if ($agencyId === null) {
+            $sessionAgencyId = session('current_agency_id');
+            if (filled($sessionAgencyId) && (int) $sessionAgencyId > 0) {
+                $agencyId = (int) $sessionAgencyId;
+            }
+        }
+
+        return $agencyId !== null ? "shared_product_filters.by_agency.agency_{$agencyId}.{$baseKey}" : $baseKey;
     }
 
     public static function normalizeGrouping(string $value): string

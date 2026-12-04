@@ -280,9 +280,6 @@
                         @php
                             $isPinned = $pinnedField !== null && $column->field === $pinnedField;
                             $columnIndex = $queryData->columns->search(fn ($col) => $col->field === $column->field);
-                            if ($isPinned) {
-                                $queryData->columns[$columnIndex]->isVisible = true;
-                            }
                         @endphp
                         @if ($isPinned)
                             <div
@@ -291,7 +288,7 @@
                             >
                                 <x-icons.burger class="text-secondary-text pointer-events-none" />
                                 <x-form.checkbox
-                                    wire:model="queryData.columns.{{ $columnIndex }}.isVisible"
+                                    :checked="true"
                                     :disabled="true"
                                 />
                                 <label>{{ $column->label }}</label>

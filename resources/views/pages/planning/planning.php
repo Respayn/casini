@@ -62,7 +62,11 @@ new
          */
         public ?string $leaveGuardIntent = null;
 
-        public ?string $pendingNavigateUrl = null;
+        public ?string $actionMessage = null;
+
+        public string $actionMessageType = 'success';
+
+        public ?int $agencyId = null;
 
         public ?int $pendingYear = null;
 
@@ -82,10 +86,11 @@ new
         {
             $this->year = Carbon::now()->year;
             $this->loadedYear = $this->year;
-            $this->agencyReportViewSettings->syncSessionFromAgency();
+            $this->agencyId = $this->agencyReportViewSettings->currentAgencyId();
+            $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
             $this->showInactive = SharedProductFilters::resolveShowInactive($this->showInactive);
             $this->includeVat = SharedProductFilters::resolveIncludeVat($this->includeVat);
-            $this->grouping = SharedProductFilters::resolveGrouping($this->grouping);
+            $this->grouping = SharedProductFilters::resolveGrouping($this->grouping, $this->agencyId);
             $this->groupingDraft = $this->grouping;
             $this->loadTableData();
         }
@@ -100,10 +105,17 @@ new
         {
             SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::PLANNING, Auth::user());
 
-            SharedProductFilters::rememberGrouping($this->groupingDraft);
+            if (! $this->agencyReportViewSettings->matchesCurrentAgency($this->agencyId)) {
+                $this->actionMessage = 'Контекст агентства изменился в другой вкладке. Обновите страницу, чтобы применить настройки.';
+                $this->actionMessageType = 'error';
+
+                return;
+            }
+
+            SharedProductFilters::rememberGrouping($this->groupingDraft, $this->agencyId);
             $this->grouping = SharedProductFilters::normalizeGrouping($this->groupingDraft);
             $this->groupingDraft = $this->grouping;
-            $this->agencyReportViewSettings->save(grouping: $this->grouping);
+            $this->agencyReportViewSettings->save(grouping: $this->grouping, agencyId: $this->agencyId);
             unset($this->planGroups, $this->isFlatGroupingView);
         }
 
@@ -144,7 +156,7 @@ new
         }
 
         /**
-         * @return list<array{label: ?string, rows: list<array{index: int, data: array}}}>
+         * @return list<array{key: string, label: ?string, rows: list<array{index: int, data: array}>}>
          */
         #[Computed]
         public function planGroups(): array
@@ -159,30 +171,32 @@ new
 
             if ($this->isFlatGroupingView) {
                 return [[
+                    'key' => 'flat',
                     'label' => null,
                     'rows' => $rows,
                 ]];
             }
 
-            $field = $this->grouping === ChannelReportGrouping::CLIENTS->value
-                ? 'client_name'
-                : 'department';
+            $byClients = $this->grouping === ChannelReportGrouping::CLIENTS->value;
 
             $grouped = [];
             foreach ($rows as $item) {
-                $label = (string) ($item['data'][$field] ?? '-');
-                $grouped[$label][] = $item;
+                $label = (string) ($item['data'][$byClients ? 'client_name' : 'department'] ?? '-');
+                $groupKey = $byClients
+                    ? 'client-' . (string) ($item['data']['client_id'] ?? $label)
+                    : 'type-' . md5($label);
+
+                if (! isset($grouped[$groupKey])) {
+                    $grouped[$groupKey] = [
+                        'key' => $groupKey,
+                        'label' => $label,
+                        'rows' => [],
+                    ];
+                }
+                $grouped[$groupKey]['rows'][] = $item;
             }
 
-            $result = [];
-            foreach ($grouped as $label => $groupRows) {
-                $result[] = [
-                    'label' => $label,
-                    'rows' => $groupRows,
-                ];
-            }
-
-            return $result;
+            return array_values($grouped);
         }
 
         public function loadTableData()

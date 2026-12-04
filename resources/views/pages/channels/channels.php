@@ -39,6 +39,8 @@ class extends Component
 
     public string $actionMessageType = 'success';
 
+    public ?int $agencyId = null;
+
     private ChannelReportServiceInterface $channelReportService;
 
     private AgencyReportViewSettingsService $agencyReportViewSettings;
@@ -57,7 +59,8 @@ class extends Component
             Auth::user()->id,
         );
         $this->queryData->clampPeriodToPresent();
-        $this->agencyReportViewSettings->syncSessionFromAgency();
+        $this->agencyId = $this->agencyReportViewSettings->currentAgencyId();
+        $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
         $this->applySharedProductFilters();
     }
 
@@ -162,15 +165,6 @@ class extends Component
      */
     public function applySettingsSnapshot()
     {
-        $pinnedField = $this->pinnedGroupingColumnField();
-        if ($pinnedField !== null) {
-            $this->queryData->columns->each(function (TableReportColumnData $col) use ($pinnedField): void {
-                if ($col->field === $pinnedField) {
-                    $col->isVisible = true;
-                }
-            });
-        }
-
         $this->originalQueryData = null;
         $this->persistUserSettings();
         unset($this->reportData, $this->visibleColumns);
@@ -275,6 +269,7 @@ class extends Component
             return $columns;
         }
 
+        $pinned = clone $pinned;
         $pinned->isVisible = true;
 
         return $columns
@@ -300,12 +295,19 @@ class extends Component
     {
         SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::CHANNELS, Auth::user());
 
+        if (! $this->agencyReportViewSettings->matchesCurrentAgency($this->agencyId)) {
+            $this->setActionMessage('Контекст агентства изменился в другой вкладке. Обновите страницу, чтобы применить настройки.', 'error');
+
+            return;
+        }
+
         $round = $roundKopecks !== 'N';
-        SharedProductFilters::rememberGrouping((string) $grouping);
-        SharedProductFilters::rememberRoundKopecks($round);
+        SharedProductFilters::rememberGrouping((string) $grouping, $this->agencyId);
+        SharedProductFilters::rememberRoundKopecks($round, $this->agencyId);
         $this->agencyReportViewSettings->save(
             grouping: (string) $grouping,
             roundKopecks: $round,
+            agencyId: $this->agencyId,
         );
         $this->queryData->grouping = ChannelReportGrouping::from(
             SharedProductFilters::normalizeGrouping((string) $grouping),

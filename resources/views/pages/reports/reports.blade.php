@@ -54,6 +54,15 @@
         <x-report.table-toolbar :refreshable="false" :column-trigger-action="false" />
     </div>
 
+    @if ($actionMessage)
+        <x-feedback.notice
+            class="mt-3 mb-0"
+            :variant="$actionMessageType === 'error' ? 'error' : 'info'"
+        >
+            {{ $actionMessage }}
+        </x-feedback.notice>
+    @endif
+
     @if (empty($this->reports))
         <div class="mt-20 flex flex-col items-center gap-4">
             <span class="text-caption-text">Нет отчетов для отображения</span>
@@ -79,15 +88,15 @@
                     </x-data.table-columns>
                     <x-data.table-rows>
                         @php $pinnedField = $this->pinnedColumnKey(); @endphp
-                        @foreach ($this->reportGroups as $groupIndex => $group)
+                        @foreach ($this->reportGroups as $group)
                             @unless ($isFlatView || $group['label'] === null)
                                 @php $groupRowCount = count($group['rows']); @endphp
-                                <x-data.table-row wire:key="reports-group.{{ $groupIndex }}.summary">
+                                <x-data.table-row wire:key="reports-group.{{ $group['key'] }}.summary">
                                     @foreach ($this->visibleColumns as $column)
                                         @if ($pinnedField !== null && $column['key'] === $pinnedField)
                                             <x-report.group-toggle-cell
                                                 :label="$group['label']"
-                                                :group-index="$groupIndex"
+                                                :group-key="$group['key']"
                                             />
                                         @elseif (in_array($column['key'], ['client', 'project'], true))
                                             <x-data.table-cell @class([
@@ -106,7 +115,7 @@
                             @foreach ($group['rows'] as $report)
                             <x-data.table-row
                                 wire:key="report-row.{{ $report->reportId }}"
-                                x-bind:class="{ 'report-group-data-row-collapsed': !(isFlat || expandedGroups['group-{{ $groupIndex }}']) }"
+                                x-bind:class="{ 'report-group-data-row-collapsed': !(isFlat || expandedGroups['{{ $group['key'] }}']) }"
                             >
                                 @foreach ($this->visibleColumns as $column)
                                     @switch($column['key'])

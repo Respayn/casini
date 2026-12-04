@@ -64,17 +64,46 @@ class AgencyReportViewSettingsServiceTest extends TestCase
         $service->save(grouping: 'clients', roundKopecks: false, agencyId: 7);
         $service->syncSessionFromAgency(7);
 
-        $this->assertSame('clients', SharedProductFilters::resolveGrouping('none'));
-        $this->assertFalse(SharedProductFilters::roundKopecks());
+        $this->assertSame('clients', SharedProductFilters::resolveGrouping('none', 7));
+        $this->assertFalse(SharedProductFilters::roundKopecks(7));
     }
 
-    public function test_sync_does_nothing_when_no_agency_row(): void
+    public function test_sync_isolates_session_across_agencies_when_no_row(): void
     {
-        $service = new AgencyReportViewSettingsService(new AgencyReportViewSettingsRepository);
+        $repository = new AgencyReportViewSettingsRepository;
+        $service = new AgencyReportViewSettingsService($repository);
 
-        SharedProductFilters::rememberGrouping('none');
+        session(['current_agency_id' => 10]);
+        $service->save(grouping: 'clients', roundKopecks: false, agencyId: 10);
+        $service->syncSessionFromAgency(10);
+        $this->assertSame('clients', SharedProductFilters::resolveGrouping('none', 10));
+        $this->assertFalse(SharedProductFilters::roundKopecks(10));
+
+        // Агентство 999 без записи в БД не наследует настройки агентства 10.
+        session(['current_agency_id' => 999]);
         $service->syncSessionFromAgency(999);
+        $this->assertSame('none', SharedProductFilters::resolveGrouping('none', 999));
+        $this->assertTrue(SharedProductFilters::roundKopecks(999));
 
-        $this->assertSame('none', SharedProductFilters::resolveGrouping('clients'));
+        // Возврат на агентство 10 сохраняет контекст агентства 10.
+        session(['current_agency_id' => 10]);
+        $service->syncSessionFromAgency(10);
+        $this->assertSame('clients', SharedProductFilters::resolveGrouping('none', 10));
+        $this->assertFalse(SharedProductFilters::roundKopecks(10));
+    }
+
+    public function test_atomic_partial_updates_preserve_both_fields(): void
+    {
+        $repository = new AgencyReportViewSettingsRepository;
+        $service = new AgencyReportViewSettingsService($repository);
+
+        // Первое сохранение меняет только округление, второе — только группировку.
+        $service->save(roundKopecks: false, agencyId: 42);
+        $service->save(grouping: 'project_type', agencyId: 42);
+
+        $this->assertSame(
+            ['round_kopecks' => false, 'grouping' => 'project_type'],
+            $repository->get(42),
+        );
     }
 }

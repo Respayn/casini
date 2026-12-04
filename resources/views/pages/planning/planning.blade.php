@@ -94,6 +94,15 @@
         </div>
     </div>
 
+    @if ($actionMessage)
+        <x-feedback.notice
+            class="mb-4"
+            :variant="$actionMessageType === 'error' ? 'error' : 'info'"
+        >
+            {{ $actionMessage }}
+        </x-feedback.notice>
+    @endif
+
     {{-- Фильтры: разметка как на Каналах/Статистике + год.
          На year-picker не вешаем wire:loading.class — иначе Alpine-цифра года затирается. --}}
     <div class="flex items-center">
@@ -254,14 +263,14 @@
                         @php
                             $clientProjectStripe = 0;
                         @endphp
-                        @foreach ($this->planGroups as $groupIndex => $group)
+                        @foreach ($this->planGroups as $group)
                             @unless ($isFlatView || $group['label'] === null)
                                 @php $groupRowCount = count($group['rows']); @endphp
-                                <x-data.table-row wire:key="planning-group.{{ $groupIndex }}.summary">
+                                <x-data.table-row wire:key="planning-group.{{ $group['key'] }}.summary">
                                     @if ($typeFirst)
                                         <x-report.group-toggle-cell
                                             :label="$group['label']"
-                                            :group-index="$groupIndex"
+                                            :group-key="$group['key']"
                                         />
                                         <x-data.table-cell class="bg-table-summary-bg whitespace-nowrap font-bold">
                                             {{ $groupRowCount }}
@@ -274,7 +283,7 @@
                                     @else
                                         <x-report.group-toggle-cell
                                             :label="$group['label']"
-                                            :group-index="$groupIndex"
+                                            :group-key="$group['key']"
                                         />
                                         <x-data.table-cell class="bg-table-summary-bg font-bold">
                                             {{ $groupRowCount }}
@@ -322,7 +331,7 @@
                                             class="h-px"
                                             :bg-color="$rowBgColor"
                                             wire:key="planning-row.{{ $rowIndex }}"
-                                            x-bind:class="{ 'report-group-data-row-collapsed': !(isFlat || expandedGroups['group-{{ $groupIndex }}']) }"
+                                            x-bind:class="{ 'report-group-data-row-collapsed': !(isFlat || expandedGroups['{{ $group['key'] }}']) }"
                                         >
                                             @if ($typeFirst)
                                                 <x-data.table-cell>
