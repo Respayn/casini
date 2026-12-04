@@ -17,14 +17,7 @@
         <div class="flex items-center gap-2">
             <h1>Отчеты</h1>
             <x-overlay.modal-trigger name="reports-report-settings-modal" wire:click="openReportSettings">
-                <button
-                    type="button"
-                    class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-secondary-text transition hover:text-primary disabled:cursor-not-allowed"
-                    title="Настроить отчет"
-                    aria-label="Настроить отчет"
-                >
-                    <x-icons.settings />
-                </button>
+                <x-report.settings-gear :count="1" />
             </x-overlay.modal-trigger>
         </div>
         <div class="flex items-center gap-2.5">
