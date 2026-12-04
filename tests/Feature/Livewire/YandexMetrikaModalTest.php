@@ -166,7 +166,7 @@ class YandexMetrikaModalTest extends TestCase
             ->assertSet("integrationSettings.{$integration->id}.settings.reports.goals_utm", false)
             ->assertSet("integrationSettings.{$integration->id}.settings.reports.goals_direct_summary", false)
             ->assertSet("integrationSettings.{$integration->id}.settings.goals_count_source", 'utm')
-            ->assertSet("integrationSettings.{$integration->id}.settings.visits_metric", 'users');
+            ->assertSet("integrationSettings.{$integration->id}.settings.visits_metric", null);
     }
 
     #[Test]

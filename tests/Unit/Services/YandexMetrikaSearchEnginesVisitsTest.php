@@ -49,6 +49,7 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
 
         $this->assertSame('ym:s:visits', $captured['metrics']);
         $this->assertSame('ym:s:<attribution>SearchEngineRoot,ym:s:date', $captured['dimensions']);
+        $this->assertStringContainsString("ym:s:<attribution>TrafficSource=='organic'", (string) ($captured['filters'] ?? ''));
         $this->assertStringNotContainsString('SearchEngineRoot=@', (string) ($captured['filters'] ?? ''));
         $this->assertSame('yandex', $rows[0]['search_engine']);
         $this->assertSame('Яндекс', $rows[0]['search_engine_label']);

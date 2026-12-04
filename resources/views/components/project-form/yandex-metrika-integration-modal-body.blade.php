@@ -53,10 +53,6 @@
         ['value' => 'without_robots', 'label' => 'Без роботов'],
         ['value' => 'with_robots', 'label' => 'С роботами'],
     ];
-    $visitsMetricOptions = [
-        ['value' => YandexMetrikaIntegrationSettingsData::VISITS_METRIC_VISITS, 'label' => 'Визиты'],
-        ['value' => YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS, 'label' => 'Посетители'],
-    ];
     $goalsCountSourceOptions = [
         [
             'value' => YandexMetrikaIntegrationSettingsData::GOALS_COUNT_SOURCE_UTM,
@@ -144,10 +140,6 @@
         'search_engines_all' => $resolvedSearchEnginesAll,
         'search_engines' => $resolvedSearchEngines,
         'search_queries_minus' => (string) $getSetting('search_queries_minus', ''),
-        'visits_metric' => YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($getSetting(
-            'visits_metric',
-            YandexMetrikaIntegrationSettingsData::DEFAULT_VISITS_METRIC
-        )),
     ];
 
     $syncIssueMessage = \App\Services\IntegrationSync\IntegrationSyncIssueStatus::messageFromSettings(
@@ -165,14 +157,12 @@
         syncIssueMessage: {{ Js::from($syncIssueMessage) }},
         attributionOptions: {{ Js::from($attributionOptions) }},
         dataModeOptions: {{ Js::from($dataModeOptions) }},
-        visitsMetricOptions: {{ Js::from($visitsMetricOptions) }},
         counterOptions: [],
         counterSelectOpen: false,
         counterSearchQuery: '',
         attributionSelectOpen: false,
         dataModeSelectOpen: false,
         goalsCountSourceSelectOpen: false,
-        visitsMetricSelectOpen: false,
         visitsQueriesMetricSelectOpen: false,
         countersLoading: false,
         countersError: null,
@@ -623,13 +613,6 @@
             return option ? option.label : 'Выберите значение';
         },
 
-        visitsMetricSelectLabel() {
-            const option = this.visitsMetricOptions.find(
-                o => String(o.value) === String(this.settings.visits_metric)
-            );
-
-            return option ? option.label : 'Выберите значение';
-        },
 
         toggleCounterSelect() {
             if (this.counterSelectDisabled) {
@@ -664,12 +647,6 @@
             this.dataModeSelectOpen = false;
         },
 
-        selectVisitsMetric(value) {
-            this.settings.visits_metric = String(value);
-            this.visitsMetricSelectOpen = false;
-            this.visitsQueriesMetricSelectOpen = false;
-            this.visitsGeoMetricSelectOpen = false;
-        },
 
         isGoalSelected(id) {
             return (this.settings.goals || []).some(goalId => Number(goalId) === Number(id));

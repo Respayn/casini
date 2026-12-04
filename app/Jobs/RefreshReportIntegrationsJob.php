@@ -261,7 +261,7 @@ class RefreshReportIntegrationsJob implements ShouldQueue
 
                 $allIds = array_values(array_map(
                     static fn ($id): int => (int) $id,
-                    $state['all_ids'] ?? [],
+                    $state['updated_ids'] ?? [],
                 ));
 
                 if ($allIds !== []) {

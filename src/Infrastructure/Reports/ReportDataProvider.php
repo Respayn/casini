@@ -4,7 +4,6 @@ namespace Src\Infrastructure\Reports;
 
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
 use App\Data\ProjectUtmMappingData;
-use App\Enums\MetrikaStatsGrain;
 use App\Enums\UtmType;
 use App\Repositories\Interfaces\ProjectUtmMappingRepositoryInterface;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
@@ -299,13 +298,13 @@ class ReportDataProvider implements ReportDataProviderInterface
 
         $this->safely($builder, 'Данные целей Яндекс.Метрики не загружены', function () use ($builder, $projectId, $period, $buckets, &$searchEnginesStats, &$periodSeries): void {
             $searchEnginesStats = $this->yandexMetrikaRepository->getSearchEnginesStats($projectId, $period);
-            $searchEnginesTable = $this->buildSearchEnginesTable($searchEnginesStats, $buckets);
+            $searchEnginesTable = $this->buildSearchEnginesTable($searchEnginesStats, $buckets, $period);
             $builder->table('ym.table.goals_search_engines', $searchEnginesTable['headers'], $searchEnginesTable['rows']);
 
-            $yandexTable = $this->buildSingleSearchEngineTable($searchEnginesStats, $buckets, 'yandex');
+            $yandexTable = $this->buildSingleSearchEngineTable($searchEnginesStats, $buckets, 'yandex', $period);
             $builder->table('ym.table.goals_search_engines.yandex', $yandexTable['headers'], $yandexTable['rows']);
 
-            $googleTable = $this->buildSingleSearchEngineTable($searchEnginesStats, $buckets, 'google');
+            $googleTable = $this->buildSingleSearchEngineTable($searchEnginesStats, $buckets, 'google', $period);
             $builder->table('ym.table.goals_search_engines.google', $googleTable['headers'], $googleTable['rows']);
 
             $settings = $this->integrationProjectCredentials->settingsFor($projectId, 'yandex_metrika') ?? [];
@@ -368,7 +367,7 @@ class ReportDataProvider implements ReportDataProviderInterface
 
         $this->safely($builder, 'Сводка целей Директа не загружена', function () use ($builder, $projectId, $period, $buckets): void {
             $goalDirectSummaryStats = $this->yandexMetrikaRepository->getGoalDirectSummaryStats($projectId, $period);
-            $goalsDirectSummaryTable = $this->buildGoalsDirectSummaryTable($goalDirectSummaryStats, $buckets);
+            $goalsDirectSummaryTable = $this->buildGoalsDirectSummaryTable($goalDirectSummaryStats, $buckets, $period);
             $builder->table('ym.table.goals_direct_summary', $goalsDirectSummaryTable['headers'], $goalsDirectSummaryTable['rows']);
         });
 
@@ -382,34 +381,14 @@ class ReportDataProvider implements ReportDataProviderInterface
             $planVisits = $this->projectPlanValueRepository->sumByCode($projectId, 'visits', $period);
             $planByMonth = $this->planVisitsByMonth($projectId, $period);
         });
-        $searchVisitTags = YandexMetrikaSearchVisits::tagValues($searchEnginesStats, $planVisits);
-        $visitsByEngine = $this->searchVisitsByEngineAndMonth($searchEnginesStats);
-        $settingsForVisits = $this->integrationProjectCredentials->settingsFor($projectId, 'yandex_metrika') ?? [];
-        $useUniqueUsers = YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settingsForVisits['visits_metric'] ?? null)
-            === YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS;
-
-        if ($useUniqueUsers && $period->start !== null && $period->end !== null) {
-            $uniqueFact = $this->projectKpiFacts->seoVisitsForFactWindow(
-                $projectId,
-                Carbon::parse($period->start->format('Y-m-d'))->startOfDay(),
-                Carbon::parse($period->end->format('Y-m-d'))->startOfDay(),
-            );
-            $factLabel = $uniqueFact === null ? '' : (string) $uniqueFact;
-            $searchVisitTags['ym.search_visits.total'] = $factLabel;
-            $searchVisitTags['ym.search_visits.fact'] = $factLabel;
-            $searchVisitTags['ym.search_visits.performance'] = $uniqueFact === null
-                ? ''
-                : YandexMetrikaSearchVisits::performancePercent($uniqueFact, $planVisits);
-
-            $uniqueByMonth = $this->uniqueSearchVisitsByMonth($projectId, $period);
-            $visitsByEngine['total'] = $uniqueByMonth;
-        }
+        $searchVisitTags = YandexMetrikaSearchVisits::tagValues($searchEnginesStats, $planVisits, $period);
+        $visitsByEngine = $this->searchVisitsByEngineAndMonth($searchEnginesStats, $period);
 
         $builder->values($searchVisitTags);
-        $periodSeries['ym.search_visits.yandex'] = $buckets->seriesFromMonthly($visitsByEngine['yandex'], '0', true);
-        $periodSeries['ym.search_visits.google'] = $buckets->seriesFromMonthly($visitsByEngine['google'], '0', true);
-        $periodSeries['ym.search_visits.other'] = $buckets->seriesFromMonthly($visitsByEngine['other'], '0', true);
-        $periodSeries['ym.search_visits.total'] = $buckets->seriesFromMonthly($visitsByEngine['total'], '0', true);
+        $periodSeries['ym.search_visits.yandex'] = $buckets->seriesFromMonthly($visitsByEngine['yandex'], '', true);
+        $periodSeries['ym.search_visits.google'] = $buckets->seriesFromMonthly($visitsByEngine['google'], '', true);
+        $periodSeries['ym.search_visits.other'] = $buckets->seriesFromMonthly($visitsByEngine['other'], '', true);
+        $periodSeries['ym.search_visits.total'] = $buckets->seriesFromMonthly($visitsByEngine['total'], '', true);
         $periodSeries['ym.search_visits.plan'] = $buckets->seriesFromMonthly($planByMonth, '0', true);
         $periodSeries['ym.search_visits.fact'] = $periodSeries['ym.search_visits.total'];
         $periodSeries['ym.search_visits.performance'] = $buckets->seriesFromMonthly(
@@ -423,15 +402,12 @@ class ReportDataProvider implements ReportDataProviderInterface
             $visitsGeoTable = $this->buildVisitsGeoTable($visitsGeoStats);
             $builder->table('ym.table.visits_geo', $visitsGeoTable['headers'], $visitsGeoTable['rows']);
 
-            $settings = $this->integrationProjectCredentials->settingsFor($projectId, 'yandex_metrika') ?? [];
-            $useVisitors = YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settings['visits_metric'] ?? null)
-                === YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS;
             $builder->keywordPositionPair(
                 YandexMetrikaGeoVisits::CITY_KEY,
                 YandexMetrikaGeoVisits::VISITS_KEY,
                 $this->withMonthlySeries(
-                    YandexMetrikaGeoVisits::pairRows($visitsGeoStats, $useVisitors),
-                    $this->geoMonthlyByCity($visitsGeoStats, $useVisitors),
+                    YandexMetrikaGeoVisits::pairRows($visitsGeoStats, false),
+                    $this->geoMonthlyByCity($visitsGeoStats),
                     $buckets,
                     '0',
                     true,
@@ -444,15 +420,12 @@ class ReportDataProvider implements ReportDataProviderInterface
             $visitsSearchQueriesTable = $this->buildVisitsSearchQueriesTable($visitsSearchQueriesStats);
             $builder->table('ym.table.visits_search_queries', $visitsSearchQueriesTable['headers'], $visitsSearchQueriesTable['rows']);
 
-            $settings = $this->integrationProjectCredentials->settingsFor($projectId, 'yandex_metrika') ?? [];
-            $useVisitors = YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settings['visits_metric'] ?? null)
-                === YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS;
             $builder->keywordPositionPair(
                 YandexMetrikaSearchQueries::PHRASE_KEY,
                 YandexMetrikaSearchQueries::VISITS_KEY,
                 $this->withMonthlySeries(
-                    YandexMetrikaSearchQueries::pairRows($visitsSearchQueriesStats, $useVisitors),
-                    $this->queryMonthlyByPhrase($visitsSearchQueriesStats, $useVisitors),
+                    YandexMetrikaSearchQueries::pairRows($visitsSearchQueriesStats, false),
+                    $this->queryMonthlyByPhrase($visitsSearchQueriesStats),
                     $buckets,
                     '0',
                     true,
@@ -703,13 +676,15 @@ class ReportDataProvider implements ReportDataProviderInterface
      * @param  array<YandexMetrikaSearchEnginesStats>  $stats
      * @return array{headers: array<string>, rows: array<array<string|int>>}
      */
-    private function buildSearchEnginesTable(array $stats, ReportPeriodBuckets $buckets): array
+    private function buildSearchEnginesTable(array $stats, ReportPeriodBuckets $buckets, DateTimeRange $period): array
     {
         $data = [];
-        foreach ($stats as $item) {
-            $engine = $item->getSearchEngine();
-            $monthKey = $item->getMonth()->format('Y-m');
-            $data[$engine][$monthKey] = ($data[$engine][$monthKey] ?? 0) + $item->getConversions();
+        foreach (YandexMetrikaSearchVisits::monthly($stats, $period, 'conversions') as $month => $engines) {
+            foreach ($engines as $engine => $value) {
+                if ($engine !== YandexMetrikaSearchEnginesStats::COVERAGE_ENGINE) {
+                    $data[$engine][$month] = $value;
+                }
+            }
         }
 
         $engineLabels = [
@@ -731,19 +706,16 @@ class ReportDataProvider implements ReportDataProviderInterface
      * @param  string  $engineName  Имя поисковой системы (yandex, google)
      * @return array{headers: array<string>, rows: array<array<string|int>>}
      */
-    private function buildSingleSearchEngineTable(array $stats, ReportPeriodBuckets $buckets, string $engineName): array
+    private function buildSingleSearchEngineTable(array $stats, ReportPeriodBuckets $buckets, string $engineName, DateTimeRange $period): array
     {
-        $conversionsByMonth = [];
-        $visitsByMonth = [];
-        foreach ($stats as $item) {
-            if ($item->getSearchEngine() !== $engineName) {
-                continue;
-            }
-
-            $monthKey = $item->getMonth()->format('Y-m');
-            $conversionsByMonth[$monthKey] = ($conversionsByMonth[$monthKey] ?? 0) + $item->getConversions();
-            $visitsByMonth[$monthKey] = ($visitsByMonth[$monthKey] ?? 0) + $item->getVisits();
-        }
+        $conversionsByMonth = array_map(
+            fn (array $engines): int => $engines[$engineName] ?? 0,
+            YandexMetrikaSearchVisits::monthly($stats, $period, 'conversions'),
+        );
+        $visitsByMonth = array_map(
+            fn (array $engines): int => $engines[$engineName] ?? 0,
+            YandexMetrikaSearchVisits::monthly($stats, $period),
+        );
 
         return [
             'headers' => $this->datedHeaders('Показатель', $buckets),
@@ -923,75 +895,14 @@ class ReportDataProvider implements ReportDataProviderInterface
      * @param  list<YandexMetrikaSearchEnginesStats>  $stats
      * @return array{yandex: array<string, int>, google: array<string, int>, other: array<string, int>, total: array<string, int>}
      */
-    private function searchVisitsByEngineAndMonth(array $stats): array
+    private function searchVisitsByEngineAndMonth(array $stats, DateTimeRange $period): array
     {
-        $result = [
-            'yandex' => [],
-            'google' => [],
-            'other' => [],
-            'total' => [],
-        ];
-
-        $hasDay = false;
-        foreach ($stats as $item) {
-            if ($item->getGrain() === MetrikaStatsGrain::Day->value) {
-                $hasDay = true;
-                break;
-            }
-        }
-
-        foreach ($stats as $item) {
-            if ($hasDay && $item->getGrain() === MetrikaStatsGrain::Month->value) {
-                continue;
-            }
-
-            $visits = $item->getVisits();
-            if ($visits <= 0) {
-                continue;
-            }
-
-            $month = $item->getMonth()->format('Y-m');
-            $engine = match ($item->getSearchEngine()) {
-                'yandex' => 'yandex',
-                'google' => 'google',
-                default => 'other',
-            };
-            $result[$engine][$month] = ($result[$engine][$month] ?? 0) + $visits;
-            $result['total'][$month] = ($result['total'][$month] ?? 0) + $visits;
-        }
-
-        return $result;
-    }
-
-    /**
-     * Уникальные посетители по календарным месяцам периода (не сумма дней).
-     *
-     * @return array<string, int>
-     */
-    private function uniqueSearchVisitsByMonth(int $projectId, DateTimeRange $period): array
-    {
-        if ($period->start === null || $period->end === null) {
-            return [];
-        }
-
-        $result = [];
-        $current = Carbon::parse($period->start->format('Y-m-d'))->startOfMonth();
-        $end = Carbon::parse($period->end->format('Y-m-d'))->startOfMonth();
-        $periodFrom = Carbon::parse($period->start->format('Y-m-d'))->startOfDay();
-        $periodTo = Carbon::parse($period->end->format('Y-m-d'))->startOfDay();
-
-        while ($current->lessThanOrEqualTo($end)) {
-            $monthFrom = $current->copy()->startOfMonth();
-            $monthTo = $current->copy()->endOfMonth()->startOfDay();
-            $from = $monthFrom->greaterThan($periodFrom) ? $monthFrom : $periodFrom;
-            $to = $monthTo->lessThan($periodTo) ? $monthTo : $periodTo;
-
-            $value = $this->projectKpiFacts->seoVisitsForFactWindow($projectId, $from, $to);
-            if ($value !== null) {
-                $result[$current->format('Y-m')] = $value;
-            }
-
-            $current->addMonth();
+        $result = ['yandex' => [], 'google' => [], 'other' => [], 'total' => []];
+        foreach (YandexMetrikaSearchVisits::monthly($stats, $period) as $month => $engines) {
+            $result['yandex'][$month] = $engines['yandex'] ?? 0;
+            $result['google'][$month] = $engines['google'] ?? 0;
+            $result['total'][$month] = array_sum($engines);
+            $result['other'][$month] = $result['total'][$month] - $result['yandex'][$month] - $result['google'][$month];
         }
 
         return $result;
@@ -1029,7 +940,7 @@ class ReportDataProvider implements ReportDataProviderInterface
      */
     private function performanceByMonth(array $factByMonth, array $planByMonth): array
     {
-        $months = array_unique(array_merge(array_keys($factByMonth), array_keys($planByMonth)));
+        $months = array_keys($factByMonth);
         $result = [];
 
         foreach ($months as $month) {
@@ -1046,7 +957,7 @@ class ReportDataProvider implements ReportDataProviderInterface
      * @param  list<YandexMetrikaVisitsGeo>  $stats
      * @return array<string, array<string, int>>
      */
-    private function geoMonthlyByCity(array $stats, bool $useVisitors): array
+    private function geoMonthlyByCity(array $stats): array
     {
         $monthly = [];
         foreach ($stats as $item) {
@@ -1055,7 +966,7 @@ class ReportDataProvider implements ReportDataProviderInterface
                 continue;
             }
 
-            $value = $useVisitors ? $item->getVisitors() : $item->getVisits();
+            $value = $item->getVisits();
             $month = $item->getMonth()->format('Y-m');
             $monthly[$city][$month] = ($monthly[$city][$month] ?? 0) + $value;
         }
@@ -1067,7 +978,7 @@ class ReportDataProvider implements ReportDataProviderInterface
      * @param  list<YandexMetrikaVisitsSearchQueries>  $stats
      * @return array<string, array<string, int>>
      */
-    private function queryMonthlyByPhrase(array $stats, bool $useVisitors): array
+    private function queryMonthlyByPhrase(array $stats): array
     {
         $monthly = [];
         foreach ($stats as $item) {
@@ -1076,7 +987,7 @@ class ReportDataProvider implements ReportDataProviderInterface
                 continue;
             }
 
-            $value = $useVisitors ? $item->getVisitors() : $item->getVisits();
+            $value = $item->getVisits();
             $month = $item->getMonth()->format('Y-m');
             $monthly[$phrase][$month] = ($monthly[$phrase][$month] ?? 0) + $value;
         }
@@ -1208,13 +1119,26 @@ class ReportDataProvider implements ReportDataProviderInterface
      * @param  array<YandexMetrikaGoalDirectSummary>  $stats
      * @return array{headers: array<string>, rows: array<array<string|int>>}
      */
-    private function buildGoalsDirectSummaryTable(array $stats, ReportPeriodBuckets $buckets): array
+    private function buildGoalsDirectSummaryTable(array $stats, ReportPeriodBuckets $buckets, DateTimeRange $period): array
     {
-        $data = [];
+        $daily = [];
+        $legacy = [];
         foreach ($stats as $item) {
             $goalName = $item->getGoalName();
             $monthKey = $item->getMonth()->format('Y-m');
-            $data[$goalName][$monthKey] = ($data[$goalName][$monthKey] ?? 0) + $item->getConversions();
+            if ($item->getGrain() === 'day') {
+                $daily[$monthKey][$goalName] = ($daily[$monthKey][$goalName] ?? 0) + $item->getConversions();
+            } elseif ($period->start?->format('Y-m-d') <= $monthKey.'-01'
+                && $period->end?->format('Y-m-d') >= $item->getMonth()->format('Y-m-t')) {
+                $legacy[$monthKey][$goalName] = ($legacy[$monthKey][$goalName] ?? 0) + $item->getConversions();
+            }
+        }
+
+        $data = [];
+        foreach ($daily + $legacy as $month => $goals) {
+            foreach ($goals as $goal => $value) {
+                $data[$goal][$month] = $value;
+            }
         }
 
         return [
@@ -1255,19 +1179,14 @@ class ReportDataProvider implements ReportDataProviderInterface
         ];
 
         $factData = [];
-        foreach ($stats as $item) {
-            $visits = $item->getVisits();
-            if ($visits <= 0) {
-                continue;
+        $monthly = YandexMetrikaSearchVisits::monthly($stats, $period);
+        foreach ($monthly as $engines) {
+            foreach ($engines as $engine => $visits) {
+                if ($visits > 0) {
+                    $label = $legacyLabels[$engine] ?? $engine;
+                    $factData[$label] = ($factData[$label] ?? 0) + $visits;
+                }
             }
-
-            $engine = $item->getSearchEngine();
-            $label = $legacyLabels[$engine] ?? $engine;
-
-            if (! isset($factData[$label])) {
-                $factData[$label] = 0;
-            }
-            $factData[$label] += $visits;
         }
 
         $rows = [];
@@ -1286,7 +1205,7 @@ class ReportDataProvider implements ReportDataProviderInterface
         $rows[] = [
             'Итого',
             $totalPlan ?? '—',
-            $totalFact,
+            $monthly === [] ? '—' : $totalFact,
         ];
 
         return [
@@ -1306,7 +1225,6 @@ class ReportDataProvider implements ReportDataProviderInterface
         $headers = [
             'Город',
             'Визиты',
-            'Посетители',
             'Достижения целей',
         ];
 
@@ -1318,13 +1236,11 @@ class ReportDataProvider implements ReportDataProviderInterface
             if (! isset($aggregated[$city])) {
                 $aggregated[$city] = [
                     'visits' => 0,
-                    'visitors' => 0,
                     'goal_reaches' => 0,
                 ];
             }
 
             $aggregated[$city]['visits'] += $item->getVisits();
-            $aggregated[$city]['visitors'] += $item->getVisitors();
             $aggregated[$city]['goal_reaches'] += $item->getGoalReaches();
         }
 
@@ -1334,19 +1250,16 @@ class ReportDataProvider implements ReportDataProviderInterface
         // Формируем строки таблицы
         $rows = [];
         $totalVisits = 0;
-        $totalVisitors = 0;
         $totalGoalReaches = 0;
 
         foreach ($aggregated as $city => $data) {
             $rows[] = [
                 $city,
                 $data['visits'],
-                $data['visitors'],
                 $data['goal_reaches'],
             ];
 
             $totalVisits += $data['visits'];
-            $totalVisitors += $data['visitors'];
             $totalGoalReaches += $data['goal_reaches'];
         }
 
@@ -1354,7 +1267,6 @@ class ReportDataProvider implements ReportDataProviderInterface
         $rows[] = [
             'Итого',
             $totalVisits,
-            $totalVisitors,
             $totalGoalReaches,
         ];
 
@@ -1375,7 +1287,6 @@ class ReportDataProvider implements ReportDataProviderInterface
         $headers = [
             'Фраза',
             'Визиты',
-            'Посетители',
             'Достижения целей',
         ];
 
@@ -1387,13 +1298,11 @@ class ReportDataProvider implements ReportDataProviderInterface
             if (! isset($aggregated[$phrase])) {
                 $aggregated[$phrase] = [
                     'visits' => 0,
-                    'visitors' => 0,
                     'goal_reaches' => 0,
                 ];
             }
 
             $aggregated[$phrase]['visits'] += $item->getVisits();
-            $aggregated[$phrase]['visitors'] += $item->getVisitors();
             $aggregated[$phrase]['goal_reaches'] += $item->getGoalReaches();
         }
 
@@ -1403,19 +1312,16 @@ class ReportDataProvider implements ReportDataProviderInterface
         // Формируем строки таблицы
         $rows = [];
         $totalVisits = 0;
-        $totalVisitors = 0;
         $totalGoalReaches = 0;
 
         foreach ($aggregated as $phrase => $data) {
             $rows[] = [
                 $phrase,
                 $data['visits'],
-                $data['visitors'],
                 $data['goal_reaches'],
             ];
 
             $totalVisits += $data['visits'];
-            $totalVisitors += $data['visitors'];
             $totalGoalReaches += $data['goal_reaches'];
         }
 
@@ -1423,7 +1329,6 @@ class ReportDataProvider implements ReportDataProviderInterface
         $rows[] = [
             'Итого',
             $totalVisits,
-            $totalVisitors,
             $totalGoalReaches,
         ];
 

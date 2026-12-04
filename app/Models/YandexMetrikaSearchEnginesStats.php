@@ -30,6 +30,8 @@ class YandexMetrikaSearchEnginesStats extends Model
         'grain',
         'visits',
         'conversions',
+        'visits_collected',
+        'conversions_collected',
     ];
 
     protected $casts = [

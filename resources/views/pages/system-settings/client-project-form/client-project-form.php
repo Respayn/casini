@@ -1019,9 +1019,7 @@ class extends Component
                 || ($reports['visits_search_queries'] ?? false)
                 || ($reports['visits_geo'] ?? false)
             ) {
-                $projectIntegrationData->settings['visits_metric'] = YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric(
-                    $projectIntegrationData->settings['visits_metric'] ?? null
-                );
+                unset($projectIntegrationData->settings['visits_metric']);
             }
 
             if ($reports['visits_search_engines'] ?? false) {

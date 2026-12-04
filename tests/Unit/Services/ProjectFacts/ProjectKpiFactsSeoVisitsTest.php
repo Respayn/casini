@@ -9,7 +9,6 @@ use App\Repositories\CallibriLeadRepository;
 use App\Repositories\YandexSearchApiDailyTopPercentRepository;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
 use App\Services\ProjectFacts\ProjectKpiFactsService;
-use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use Illuminate\Support\Carbon;
 use Mockery;
 use Src\Domain\YandexDirect\YandexDirectRepositoryInterface;
@@ -25,104 +24,49 @@ class ProjectKpiFactsSeoVisitsTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_statistics_loads_project_facts_in_batches_and_uses_exact_user_totals(): void
+    public function test_statistics_loads_both_metrics_in_one_batch_and_excludes_old_users(): void
     {
-        $integrations = collect();
-        $credentials = Mockery::mock(IntegrationProjectCredentials::class);
-        $credentials->shouldReceive('integrationFromMap')->with($integrations, 5, 'yandex_metrika')->once()->andReturnNull();
-        $credentials->shouldReceive('integrationFromMap')->with($integrations, 6, 'yandex_metrika')->once()->andReturn((object) [
-            'settings' => ['visits_metric' => 'users'],
-        ]);
-        $row = fn (int $projectId, string $date, MetrikaStatsGrain $grain, int $visits) => YandexMetrikaSearchEnginesStats::restore([
+        $row = fn (int $projectId, string $date, string $grain, int $visits, int $conversions, ?bool $collected = null) => YandexMetrikaSearchEnginesStats::restore([
             'project_id' => $projectId,
             'search_engine' => 'yandex',
             'month' => $date,
-            'grain' => $grain->value,
+            'grain' => $grain,
             'visits' => $visits,
-            'conversions' => 0,
+            'conversions' => $conversions,
+            'visits_collected' => $collected,
         ]);
         $repository = Mockery::mock(YandexMetrikaRepositoryInterface::class);
         $repository->shouldReceive('getSearchEnginesStatsForProjects')->with([5, 6], Mockery::any())->once()->andReturn([
-            $row(5, '2026-09-01', MetrikaStatsGrain::Month, 100),
-            $row(5, '2026-09-01', MetrikaStatsGrain::Day, 10),
-            $row(5, '2026-09-02', MetrikaStatsGrain::Day, 12),
-            $row(6, '2026-09-01', MetrikaStatsGrain::Day, 7),
-            $row(6, '2026-09-02', MetrikaStatsGrain::Day, 6),
+            $row(5, '2026-11-01', 'month', 100, 17),
+            $row(5, '2026-11-02', 'day', 10, 0),
+            $row(5, '2026-11-03', 'day', 13, 0),
+            $row(6, '2026-11-01', 'month', 100, 17, false),
+            $row(6, '2026-11-02', 'day', 7, 0, false),
+            $row(6, '2026-11-03', 'day', 0, 0, true),
         ]);
-        $repository->shouldReceive('getVisitsPeriodTotalsForProjects')
-            ->with([6], YandexMetrikaReportsSync::VISITS_SEARCH_ENGINES, Mockery::any())
-            ->once()->andReturn([6 => ['2026-09-01' => ['2026-09-02' => 9]]]);
 
-        $first = Carbon::parse('2026-09-01');
-        $second = Carbon::parse('2026-09-02');
-        $third = Carbon::parse('2026-09-03');
-        $result = $this->makeService($credentials, $repository)->seoFactsForStatistics(
-            [5, 6], $integrations, $first, $third,
-            ['first' => [$first, $first], 'two' => [$first, $second], 'three' => [$first, $third]],
+        $first = Carbon::parse('2026-11-01');
+        $second = Carbon::parse('2026-11-02');
+        $third = Carbon::parse('2026-11-03');
+        $end = Carbon::parse('2026-11-30');
+        $result = $this->makeService(Mockery::mock(IntegrationProjectCredentials::class), $repository)->seoFactsForStatistics(
+            [5, 6], $first, $end,
+            ['first' => [$first, $second], 'three' => [$first, $third], 'closing' => [$first, $end]],
             allowLegacyMonthlyTotal: false,
         );
 
         $this->assertSame([
-            5 => ['first' => 10, 'two' => 22, 'three' => 22],
-            6 => ['first' => 7, 'two' => 9, 'three' => null],
-        ], $result['windowVisits']);
-    }
-
-    public function test_unique_users_period_uses_stored_total_not_sum_of_days(): void
-    {
-        $credentials = Mockery::mock(IntegrationProjectCredentials::class);
-        $credentials->shouldReceive('settingsFor')
-            ->with(5, 'yandex_metrika')
-            ->andReturn([
-                'visits_metric' => YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS,
-            ]);
-
-        $metrika = Mockery::mock(YandexMetrikaRepositoryInterface::class);
-        $metrika->shouldReceive('getVisitsPeriodTotal')
-            ->once()
-            ->with(
-                5,
-                YandexMetrikaReportsSync::VISITS_SEARCH_ENGINES,
-                '2026-09-01',
-                '2026-09-02',
-            )
-            ->andReturn(1);
-        $metrika->shouldReceive('getSearchEnginesStats')->never();
-
-        $service = $this->makeService($credentials, $metrika);
-
-        $this->assertSame(
-            1,
-            $service->seoVisitsForFactWindow(
-                5,
-                Carbon::parse('2026-09-01'),
-                Carbon::parse('2026-09-02'),
-            ),
-        );
-    }
-
-    public function test_unique_users_without_period_total_returns_null_not_day_sum(): void
-    {
-        $credentials = Mockery::mock(IntegrationProjectCredentials::class);
-        $credentials->shouldReceive('settingsFor')
-            ->with(5, 'yandex_metrika')
-            ->andReturn([
-                'visits_metric' => YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS,
-            ]);
-
-        $metrika = Mockery::mock(YandexMetrikaRepositoryInterface::class);
-        $metrika->shouldReceive('getVisitsPeriodTotal')->andReturn(null);
-        $metrika->shouldReceive('getSearchEnginesStats')->never();
-
-        $service = $this->makeService($credentials, $metrika);
-
-        $this->assertNull(
-            $service->seoVisitsForFactWindow(
-                5,
-                Carbon::parse('2026-09-01'),
-                Carbon::parse('2026-09-02'),
-            ),
-        );
+            5 => [
+                'first' => ['visits' => 10, 'conversions' => null],
+                'three' => ['visits' => 23, 'conversions' => null],
+                'closing' => ['visits' => 23, 'conversions' => 17],
+            ],
+            6 => [
+                'first' => ['visits' => null, 'conversions' => null],
+                'three' => ['visits' => 0, 'conversions' => null],
+                'closing' => ['visits' => 0, 'conversions' => 17],
+            ],
+        ], $result['windows']);
     }
 
     public function test_month_grain_row_requires_a_full_month_and_monthly_fallback(): void

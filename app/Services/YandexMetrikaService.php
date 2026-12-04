@@ -355,7 +355,7 @@ class YandexMetrikaService
         $rows = $this->fetchSearchEnginesVisitsStats(
             $date,
             $date,
-            YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settings['visits_metric'] ?? null),
+            YandexMetrikaIntegrationSettingsData::VISITS_METRIC_VISITS,
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
@@ -407,6 +407,7 @@ class YandexMetrikaService
                     'metrics' => $metrics,
                     'dimensions' => $dimensions,
                     'limit' => 10000,
+                    'filters' => "ym:s:<attribution>TrafficSource=='organic'",
                 ];
 
                 $searchEngineFilter = SearchEnginesDisplayList::buildSearchEngineRootFilter(
@@ -414,7 +415,7 @@ class YandexMetrikaService
                     YandexMetrikaIntegrationSettingsData::normalizeSearchEngineIds($searchEngineIds)
                 );
                 if ($searchEngineFilter !== null) {
-                    $params['filters'] = $searchEngineFilter;
+                    $params['filters'] .= ' AND ('.$searchEngineFilter.')';
                 }
 
                 $params = $this->applyReportFilters($params, $filters, $dataMode);
@@ -447,62 +448,6 @@ class YandexMetrikaService
     }
 
     /**
-     * Уникальные посетители «Поисковые системы» за весь период одним числом (не сумма дней).
-     *
-     * @param  array{entry_page?: ?string, last_search_phrase?: ?string, geo?: ?string}|null  $filters
-     * @param  list<string>  $searchEngineIds
-     */
-    public function fetchSearchEnginesUsersPeriodTotal(
-        Carbon $dateFrom,
-        Carbon $dateTo,
-        ?array $filters = null,
-        string $dataMode = YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
-        string $attributionModel = YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL,
-        ?string $timezone = null,
-        ?string $counterTimezone = null,
-        bool $searchEnginesAll = true,
-        array $searchEngineIds = []
-    ): int {
-        if ($dateFrom->isAfter($dateTo)) {
-            throw new \InvalidArgumentException('Start date must be before end date');
-        }
-
-        try {
-            $params = [
-                'date1' => $dateFrom->format('Y-m-d'),
-                'date2' => $dateTo->format('Y-m-d'),
-                'metrics' => 'ym:s:users',
-                'limit' => 1,
-            ];
-
-            $searchEngineFilter = SearchEnginesDisplayList::buildSearchEngineRootFilter(
-                $searchEnginesAll,
-                YandexMetrikaIntegrationSettingsData::normalizeSearchEngineIds($searchEngineIds)
-            );
-            if ($searchEngineFilter !== null) {
-                $params['filters'] = $searchEngineFilter;
-            }
-
-            $params = $this->applyReportFilters($params, $filters, $dataMode);
-            $params = $this->applyReportAttribution($params, $attributionModel);
-            $params = $this->applyReportTimezone($params, $timezone, $dateFrom, $counterTimezone);
-
-            $response = $this->getClient()->getVisitsReport($params);
-            $totals = is_array($response['totals'] ?? null) ? $response['totals'] : [];
-
-            return (int) ($totals[0] ?? 0);
-        } catch (\InvalidArgumentException $e) {
-            throw $e;
-        } catch (\Exception $e) {
-            $this->logError(__METHOD__, $e, [
-                'start' => $dateFrom->toDateString(),
-                'end' => $dateTo->toDateString(),
-            ]);
-            throw new \Exception('Failed to get search engines users period total', 0, $e);
-        }
-    }
-
-    /**
      * @param  array<string, mixed>  $settings
      */
     public function countSearchQueriesVisitsForDate(array $settings, Carbon $date): int
@@ -512,7 +457,7 @@ class YandexMetrikaService
         $rows = $this->fetchSearchQueriesVisitsStats(
             $date,
             $date,
-            YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settings['visits_metric'] ?? null),
+            YandexMetrikaIntegrationSettingsData::VISITS_METRIC_VISITS,
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
@@ -602,7 +547,7 @@ class YandexMetrikaService
         $rows = $this->fetchGeoVisitsStats(
             $date,
             $date,
-            YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settings['visits_metric'] ?? null),
+            YandexMetrikaIntegrationSettingsData::VISITS_METRIC_VISITS,
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),

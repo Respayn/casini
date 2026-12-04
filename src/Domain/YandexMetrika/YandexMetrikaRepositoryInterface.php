@@ -80,28 +80,6 @@ interface YandexMetrikaRepositoryInterface
     public function deleteGoalDirectSummaryInRange(int $projectId, string $dateFrom, string $dateTo): void;
 
     /**
-     * Уникальные посетители за точный период (week/month/range).
-     */
-    public function getVisitsPeriodTotal(int $projectId, string $report, string $periodFrom, string $periodTo): ?int;
-
-    /**
-     * @param  list<int>  $projectIds
-     * @return array<int, array<string, array<string, int>>>
-     */
-    public function getVisitsPeriodTotalsForProjects(array $projectIds, string $report, DateTimeRange $period): array;
-
-    /**
-     * Сохраняет итог уникальных посетителей за период.
-     */
-    public function upsertVisitsPeriodTotal(
-        int $projectId,
-        string $report,
-        string $periodFrom,
-        string $periodTo,
-        int $value
-    ): void;
-
-    /**
      * Сохраняет конверсии из отчёта «Поисковые системы», не затирая визиты.
      * $month — календарный день Y-m-d.
      */

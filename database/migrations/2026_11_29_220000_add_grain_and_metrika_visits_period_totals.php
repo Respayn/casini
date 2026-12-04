@@ -62,20 +62,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        foreach ([
-            'yandex_metrika_search_engines_stats' => 'search_engine',
-            'yandex_metrika_goal_direct_summary' => 'goal_name',
-        ] as $table => $dimension) {
-            $hasConflictingRows = DB::table($table)
-                ->select(['project_id', $dimension, 'month'])
-                ->groupBy('project_id', $dimension, 'month')
-                ->havingRaw('COUNT(*) > 1')
-                ->exists();
-
-            if ($hasConflictingRows) {
-                throw new RuntimeException("Откат Метрики невозможен: в {$table} есть дневные и месячные строки с одинаковым ключом.");
-            }
-        }
+        $this->ensureCanRollback();
 
         Schema::dropIfExists('yandex_metrika_visits_period_totals');
 
@@ -96,6 +83,19 @@ return new class extends Migration
             $table->dropColumn('grain');
             $table->unique(['project_id', 'goal_name', 'month'], 'project_goal_month_ds_unique');
         });
+    }
+
+    public function ensureCanRollback(): void
+    {
+        foreach (['yandex_metrika_search_engines_stats', 'yandex_metrika_goal_direct_summary'] as $table) {
+            if (DB::table($table)->where('grain', 'day')->exists()) {
+                throw new RuntimeException("Откат Метрики невозможен: в {$table} есть дневные данные.");
+            }
+        }
+
+        if (DB::table('yandex_metrika_visits_period_totals')->exists()) {
+            throw new RuntimeException('Откат Метрики невозможен: есть сохранённые периодные итоги.');
+        }
     }
 
     /**

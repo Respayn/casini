@@ -60,12 +60,17 @@ class StatisticsMonthlyBonusSnapshotService
         Carbon $month,
         array $computedBonuses,
         bool $forceRecalculate = false,
+        bool $preserveMissingFact = false,
     ): array {
         $kind = $computedBonuses['kind'] ?? 'dash';
         $year = (int) $month->format('Y');
         $monthNum = (int) $month->format('n');
 
         if ($kind === 'dash') {
+            if ($preserveMissingFact) {
+                return $this->find($projectId, $year, $monthNum) ?? $computedBonuses;
+            }
+
             if ($forceRecalculate) {
                 $this->delete($projectId, $year, $monthNum);
             }

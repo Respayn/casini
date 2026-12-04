@@ -286,6 +286,7 @@ class IntegrationManualRefreshProgress
 
             if ($outcome === 'updated') {
                 $state['updated'] = (int) ($state['updated'] ?? 0) + 1;
+                $state['updated_ids'][] = $projectId;
             } elseif ($outcome === 'failed') {
                 $state['failed'] = (int) ($state['failed'] ?? 0) + 1;
             } else {

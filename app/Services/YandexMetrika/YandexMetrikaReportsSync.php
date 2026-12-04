@@ -12,6 +12,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Src\Domain\YandexMetrika\YandexMetrikaRepositoryInterface;
+use Src\Domain\YandexMetrika\YandexMetrikaSearchEnginesStats;
 use Throwable;
 
 /**
@@ -151,7 +152,7 @@ class YandexMetrikaReportsSync
         $dataMode = (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE);
         $attributionModel = (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL);
         $goalIds = YandexMetrikaIntegrationSettingsData::normalizeGoalIds($settings['goals'] ?? []);
-        $visitsMetric = YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settings['visits_metric'] ?? null);
+        $visitsMetric = YandexMetrikaIntegrationSettingsData::VISITS_METRIC_VISITS;
 
         $this->metrikaService->setupClientFromSettings($settings);
 
@@ -229,38 +230,48 @@ class YandexMetrikaReportsSync
             $byGoal[$goalKey] = ($byGoal[$goalKey] ?? 0) + $row['value'];
         }
 
-        $this->repository->zeroSearchEnginesConversionsInRange(
-            $projectId,
-            $from->toDateString(),
-            $to->toDateString(),
-        );
-
-        foreach ($engineTotals as $row) {
-            $this->repository->upsertSearchEnginesConversions(
+        DB::transaction(function () use ($projectId, $goalIds, $from, $to, $engineTotals, $byGoal): void {
+            $this->repository->zeroSearchEnginesConversionsInRange(
                 $projectId,
-                $row['search_engine'],
-                $row['month'],
-                $row['value']
+                $from->toDateString(),
+                $to->toDateString(),
             );
-        }
 
-        $names = $this->goalNames($goalIds);
-        $engines = [YandexMetrikaSearchEngine::YANDEX->value, YandexMetrikaSearchEngine::GOOGLE->value];
+            $coveredDays = [];
+            foreach ($engineTotals as $row) {
+                $coveredDays[$row['month']] = true;
+                $this->repository->upsertSearchEnginesConversions(
+                    $projectId,
+                    $row['search_engine'],
+                    $row['month'],
+                    $row['value']
+                );
+            }
 
-        foreach ($this->monthsInRange($from, $to) as $month) {
-            foreach ($engines as $engine) {
-                foreach ($goalIds as $goalId) {
-                    $this->repository->upsertSearchEngineGoal(
-                        $projectId,
-                        $engine,
-                        $goalId,
-                        $names[$goalId] ?? ('Цель '.$goalId),
-                        $month,
-                        $byGoal[$engine.'|'.$month.'|'.$goalId] ?? 0
-                    );
+            for ($day = $from->copy(); $day->lte($to); $day->addDay()) {
+                if (! isset($coveredDays[$day->toDateString()])) {
+                    $this->repository->upsertSearchEnginesConversions($projectId, YandexMetrikaSearchEnginesStats::COVERAGE_ENGINE, $day->toDateString(), 0);
                 }
             }
-        }
+
+            $names = $this->goalNames($goalIds);
+            $engines = [YandexMetrikaSearchEngine::YANDEX->value, YandexMetrikaSearchEngine::GOOGLE->value];
+
+            foreach ($this->monthsInRange($from, $to) as $month) {
+                foreach ($engines as $engine) {
+                    foreach ($goalIds as $goalId) {
+                        $this->repository->upsertSearchEngineGoal(
+                            $projectId,
+                            $engine,
+                            $goalId,
+                            $names[$goalId] ?? ('Цель '.$goalId),
+                            $month,
+                            $byGoal[$engine.'|'.$month.'|'.$goalId] ?? 0
+                        );
+                    }
+                }
+            }
+        });
     }
 
     /**
@@ -383,106 +394,20 @@ class YandexMetrikaReportsSync
             $from, $to, $visitsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone, $searchEnginesAll, $searchEngineIds
         );
 
-        $this->repository->zeroSearchEnginesVisitsInRange(
-            $projectId,
-            $from->toDateString(),
-            $to->toDateString(),
-        );
+        DB::transaction(function () use ($projectId, $from, $to, $rows): void {
+            $this->repository->zeroSearchEnginesVisitsInRange($projectId, $from->toDateString(), $to->toDateString());
 
-        foreach ($rows as $row) {
-            $this->repository->upsertSearchEnginesVisits($projectId, $row['search_engine'], $row['month'], $row['value']);
-        }
-
-        if ($visitsMetric !== YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS) {
-            return;
-        }
-
-        $this->saveSearchEnginesUsersPeriodTotals(
-            $projectId,
-            $from,
-            $to,
-            $filters,
-            $dataMode,
-            $attributionModel,
-            $timezone,
-            $counterTimezone,
-            $searchEnginesAll,
-            $searchEngineIds,
-        );
-    }
-
-    /**
-     * @param  array<string, mixed>|null  $filters
-     * @param  list<string>  $searchEngineIds
-     */
-    private function saveSearchEnginesUsersPeriodTotals(
-        int $projectId,
-        Carbon $from,
-        Carbon $to,
-        ?array $filters,
-        string $dataMode,
-        string $attributionModel,
-        ?string $timezone,
-        ?string $counterTimezone,
-        bool $searchEnginesAll,
-        array $searchEngineIds,
-    ): void {
-        $periods = [];
-
-        $monthCursor = $from->copy()->startOfMonth();
-        $monthEnd = $to->copy()->startOfMonth();
-        while ($monthCursor->lessThanOrEqualTo($monthEnd)) {
-            $periodFrom = $monthCursor->copy()->max($from)->startOfDay();
-            $periodTo = $monthCursor->copy()->endOfMonth()->startOfDay()->min($to);
-            if ($periodFrom->lessThanOrEqualTo($periodTo)) {
-                $periods[] = [$periodFrom->copy(), $periodTo->copy()];
+            $coveredDays = [];
+            foreach ($rows as $row) {
+                $this->repository->upsertSearchEnginesVisits($projectId, $row['search_engine'], $row['month'], $row['value']);
+                $coveredDays[$row['month']] = true;
             }
-            $monthCursor->addMonth();
-        }
-
-        $weekCursor = $from->copy()->startOfWeek(Carbon::MONDAY);
-        $lastWeek = $to->copy()->startOfWeek(Carbon::MONDAY);
-        while ($weekCursor->lessThanOrEqualTo($lastWeek)) {
-            $periodFrom = $weekCursor->copy()->max($from)->startOfDay();
-            $periodTo = $weekCursor->copy()->endOfWeek(Carbon::SUNDAY)->startOfDay()->min($to);
-            if ($periodFrom->lessThanOrEqualTo($periodTo) && ! $periodFrom->isSameDay($periodTo)) {
-                $periods[] = [$periodFrom->copy(), $periodTo->copy()];
+            for ($day = $from->copy(); $day->lte($to); $day->addDay()) {
+                if (! isset($coveredDays[$day->toDateString()])) {
+                    $this->repository->upsertSearchEnginesVisits($projectId, YandexMetrikaSearchEnginesStats::COVERAGE_ENGINE, $day->toDateString(), 0);
+                }
             }
-            $weekCursor->addWeek();
-        }
-
-        if (! $from->isSameDay($to)) {
-            $periods[] = [$from->copy()->startOfDay(), $to->copy()->startOfDay()];
-        }
-
-        $seen = [];
-        foreach ($periods as [$periodFrom, $periodTo]) {
-            $key = $periodFrom->toDateString().'|'.$periodTo->toDateString();
-            if (isset($seen[$key])) {
-                continue;
-            }
-            $seen[$key] = true;
-
-            $value = $this->metrikaService->fetchSearchEnginesUsersPeriodTotal(
-                $periodFrom,
-                $periodTo,
-                $filters,
-                $dataMode,
-                $attributionModel,
-                $timezone,
-                $counterTimezone,
-                $searchEnginesAll,
-                $searchEngineIds,
-            );
-
-            $this->repository->upsertVisitsPeriodTotal(
-                $projectId,
-                self::VISITS_SEARCH_ENGINES,
-                $periodFrom->toDateString(),
-                $periodTo->toDateString(),
-                $value,
-            );
-        }
+        });
     }
 
     /**

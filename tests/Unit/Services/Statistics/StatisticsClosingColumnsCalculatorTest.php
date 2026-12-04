@@ -57,6 +57,21 @@ class StatisticsClosingColumnsCalculatorTest extends TestCase
         $this->assertSame('dash', $result['bonuses']['kind']);
     }
 
+    public function test_seo_closing_uses_monthly_fact_without_last_day_row(): void
+    {
+        $result = $this->calculator->calculate(
+            $this->makeProject(ProjectType::SEO_PROMOTION, Kpi::TRAFFIC),
+            Carbon::parse('2026-11-01'),
+            [],
+            [],
+            visitsByDay: ['2026-11-10' => 23],
+            today: Carbon::parse('2026-12-04'),
+            seoMonthlyFacts: ['visits' => 23, 'conversions' => 17],
+        );
+
+        $this->assertSame([23, 17], array_column($result['summary'], 'value'));
+    }
+
     public function test_summary_sums_leads_and_computes_cpl_when_month_closed(): void
     {
         $project = $this->makeProject(ProjectType::CONTEXT_AD, Kpi::LEADS);
