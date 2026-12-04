@@ -150,7 +150,7 @@ class ReportsListPageTest extends TestCase
     public function test_read_only_user_cannot_edit_or_delete_report(): void
     {
         $role = Role::findByName('manager');
-        $role->syncPermissions(['read reports']);
+        $role->syncPermissions(['read reports', 'read clients and projects all']);
 
         $user = User::factory()->create(['is_active' => true]);
         $user->assignRole($role);
