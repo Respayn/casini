@@ -17,7 +17,7 @@
         <div class="flex items-center gap-2">
             <h1>Отчеты</h1>
             <x-overlay.modal-trigger name="reports-report-settings-modal" wire:click="openReportSettings">
-                <x-report.settings-gear :count="1" />
+                <x-report.settings-gear :count="$this->reportSettingsDeviationCount" />
             </x-overlay.modal-trigger>
         </div>
         <div class="flex items-center gap-2.5">

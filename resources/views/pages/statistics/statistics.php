@@ -10,6 +10,7 @@ use App\Livewire\Concerns\WithReportDataRefresh;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
 use App\Services\AgencyReportViewSettingsService;
 use App\Services\Statistics\StatisticsService;
+use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
@@ -91,6 +92,19 @@ class extends Component
     public function pinnedGroupingColumnField(): ?string
     {
         return SharedProductFilters::pinnedColumnField($this->queryData->grouping->value);
+    }
+
+    #[Computed]
+    public function reportSettingsDeviationCount(): int
+    {
+        return ReportSettingsDeviationCount::forStatistics(
+            $this->queryData->grouping->value,
+            SharedProductFilters::roundKopecks(),
+            $this->queryData->detailLevel->value,
+            $this->queryData->accumulateData,
+            $this->queryData->highlightUnmetKpi,
+            $this->queryData->treatMissingPlanAsUnmet,
+        );
     }
 
     protected function afterSidebarProjectFilterChanged(): void

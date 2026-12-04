@@ -10,6 +10,7 @@ use App\Enums\ChannelReportGrouping;
 use App\Livewire\Concerns\WithReportDataRefresh;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
 use App\Services\AgencyReportViewSettingsService;
+use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
@@ -85,6 +86,15 @@ class extends Component
     public function pinnedGroupingColumnField(): ?string
     {
         return SharedProductFilters::pinnedColumnField($this->queryData->grouping->value);
+    }
+
+    #[Computed]
+    public function reportSettingsDeviationCount(): int
+    {
+        return ReportSettingsDeviationCount::forChannels(
+            $this->queryData->grouping->value,
+            SharedProductFilters::roundKopecks(),
+        );
     }
 
     protected function afterSidebarProjectFilterChanged(): void

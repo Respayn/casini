@@ -12,7 +12,7 @@
         type="button"
         class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-secondary-text transition hover:text-primary disabled:cursor-not-allowed"
         title="Настроить отчет"
-        aria-label="Настроить отчет{{ $count > 0 ? ', настроек: '.$display : '' }}"
+        aria-label="Настроить отчет{{ $count > 0 ? ', отличаются от умолчания: '.$display : '' }}"
     >
         <x-icons.settings />
     </button>

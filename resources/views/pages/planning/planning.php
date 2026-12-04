@@ -3,6 +3,7 @@
 use App\Enums\ChannelReportGrouping;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
 use App\Services\AgencyReportViewSettingsService;
+use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
 use App\Support\SidebarProjectAccess;
 use Illuminate\Support\Carbon;
@@ -110,6 +111,12 @@ new
         {
             return $this->grouping === ChannelReportGrouping::PROJECT_TYPE->value
                 && $this->sidebarProjectId === null;
+        }
+
+        #[Computed]
+        public function reportSettingsDeviationCount(): int
+        {
+            return ReportSettingsDeviationCount::forGroupingOnly($this->grouping);
         }
 
         #[Computed]

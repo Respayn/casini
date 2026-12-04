@@ -3,6 +3,7 @@
 use App\Enums\ChannelReportGrouping;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
 use App\Services\AgencyReportViewSettingsService;
+use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
 use App\Support\SidebarProjectAccess;
 use Illuminate\Support\Carbon;
@@ -79,6 +80,12 @@ new
 
         /** Снимок настроек до открытия модалки */
         public array $columnSettingsSnapshot = [];
+
+        #[Computed]
+        public function reportSettingsDeviationCount(): int
+        {
+            return ReportSettingsDeviationCount::forGroupingOnly($this->grouping);
+        }
 
         #[Computed]
         public function canCreateReports(): bool

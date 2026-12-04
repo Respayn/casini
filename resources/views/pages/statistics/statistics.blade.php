@@ -6,7 +6,7 @@
         <div class="flex items-center gap-2">
             <h1>Статистика</h1>
             <x-overlay.modal-trigger name="report-settings-modal" wire:click="saveSettingsSnapshot">
-                <x-report.settings-gear :count="6" />
+                <x-report.settings-gear :count="$this->reportSettingsDeviationCount" />
             </x-overlay.modal-trigger>
         </div>
         <div class="flex items-center gap-2.5">
