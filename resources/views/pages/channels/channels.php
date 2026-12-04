@@ -296,7 +296,7 @@ class extends Component
         return $this->channelReportService->getReportData($query, $this->sidebarProjectId);
     }
 
-    public function applyGrouping($grouping, $roundKopecks = 'Y')
+    public function applyGrouping($grouping, $roundKopecks = 'Y', $initialGrouping = null, $initialRoundKopecks = null)
     {
         SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::CHANNELS, Auth::user());
 
@@ -310,11 +310,15 @@ class extends Component
         $normalizedRound = $roundKopecks === 'N' ? 'N' : 'Y';
         $round = $normalizedRound !== 'N';
 
-        $openedGrouping = $this->originalQueryData?->grouping->value ?? $this->queryData->grouping->value;
-        $openedRound = $this->originalRoundKopecks ?? (SharedProductFilters::roundKopecks($this->agencyId) ? 'Y' : 'N');
+        $openedGrouping = $initialGrouping !== null
+            ? SharedProductFilters::normalizeGrouping((string) $initialGrouping)
+            : ($this->originalQueryData?->grouping->value ?? $this->queryData->grouping->value);
+        $openedRound = $initialRoundKopecks !== null
+            ? ($initialRoundKopecks === 'N' ? 'N' : 'Y')
+            : ($this->originalRoundKopecks ?? (SharedProductFilters::roundKopecks($this->agencyId) ? 'Y' : 'N'));
 
-        $groupingChanged = $this->originalQueryData === null || $normalizedGrouping !== $openedGrouping;
-        $roundChanged = $this->originalRoundKopecks === null || $normalizedRound !== $openedRound;
+        $groupingChanged = ($initialGrouping === null && $this->originalQueryData === null) || $normalizedGrouping !== $openedGrouping;
+        $roundChanged = ($initialRoundKopecks === null && $this->originalRoundKopecks === null) || $normalizedRound !== $openedRound;
 
         $this->agencyReportViewSettings->save(
             grouping: $groupingChanged ? $normalizedGrouping : null,
@@ -323,9 +327,11 @@ class extends Component
         );
         $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
 
-        $this->queryData->grouping = ChannelReportGrouping::from(
-            SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId),
-        );
+        $syncedGrouping = SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId);
+        $syncedRound = SharedProductFilters::resolveRoundKopecks(true, $this->agencyId) ? 'Y' : 'N';
+        $this->queryData->grouping = ChannelReportGrouping::from($syncedGrouping);
+        $this->dispatch('channels-group-settings-synced', grouping: $syncedGrouping, roundKopecks: $syncedRound);
+
         $this->originalQueryData = null;
         $this->originalRoundKopecks = null;
         $this->persistUserSettings();

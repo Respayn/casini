@@ -231,4 +231,39 @@ class ReportGroupingAndColumnsTest extends TestCase
         $this->assertSame('none', \App\Support\SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, 72));
         $this->assertTrue(\App\Support\SharedProductFilters::roundKopecks(72));
     }
+
+    public function test_statistics_partial_modal_save_preserves_other_agency_fields(): void
+    {
+        if (! Schema::hasTable('statistics_report_agency_settings')) {
+            Schema::create('statistics_report_agency_settings', function (Blueprint $table) {
+                $table->id();
+                $table->unsignedBigInteger('agency_id')->unique();
+                $table->json('settings');
+                $table->timestamps();
+            });
+        }
+
+        $service = app(\App\Services\Statistics\StatisticsService::class);
+        $repo = app(\App\Repositories\StatisticsReportAgencySettingsRepository::class);
+
+        $base = \App\Data\Statistics\StatisticsReportQueryData::create();
+        $service->saveAgencyModalSettings($base, 88);
+
+        // Вторая вкладка выключает treatMissingPlanAsUnmet = 'N'.
+        $tab2Orig = clone $base;
+        $tab2Next = clone $base;
+        $tab2Next->treatMissingPlanAsUnmet = 'N';
+        $service->saveAgencyModalSettings($tab2Next, 88, $tab2Orig);
+
+        // Первая вкладка меняет только grouping = 'clients' при старом treatMissingPlanAsUnmet = 'Y'.
+        $tab1Orig = clone $base;
+        $tab1Next = clone $base;
+        $tab1Next->grouping = ChannelReportGrouping::CLIENTS;
+        $service->saveAgencyModalSettings($tab1Next, 88, $tab1Orig);
+
+        $saved = $repo->get(88);
+        $this->assertSame('clients', $saved['grouping'] ?? null);
+        $this->assertSame('N', $saved['treatMissingPlanAsUnmet'] ?? null);
+        $this->assertSame('N', $tab1Next->treatMissingPlanAsUnmet);
+    }
 }

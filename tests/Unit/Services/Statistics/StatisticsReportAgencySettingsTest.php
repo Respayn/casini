@@ -123,9 +123,17 @@ class StatisticsReportAgencySettingsTest extends TestCase
         $settings->grouping = ChannelReportGrouping::CLIENTS;
         $settings->accumulateData = 'N';
 
-        $agencySettings->shouldReceive('save')
+        $agencySettings->shouldReceive('updateAtomically')
             ->once()
-            ->with(7, $settings->agencyModalSettings());
+            ->with(7, Mockery::on(function (callable $mutator) use ($settings): bool {
+                $this->assertSame($settings->agencyModalSettings(), $mutator([]));
+
+                return true;
+            }));
+        $agencySettings->shouldReceive('get')
+            ->once()
+            ->with(7)
+            ->andReturn($settings->agencyModalSettings());
         $userSettings->shouldNotReceive('saveStatisticsSettings');
 
         $service = $this->makeStatisticsService($userSettings, $agencySettings);

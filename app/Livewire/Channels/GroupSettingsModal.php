@@ -4,6 +4,7 @@ namespace App\Livewire\Channels;
 
 use App\Enums\ChannelReportGrouping;
 use App\Support\SharedProductFilters;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 class GroupSettingsModal extends Component
@@ -25,6 +26,18 @@ class GroupSettingsModal extends Component
         $this->canEditReportSettings = $canEditReportSettings;
 
         $round = SharedProductFilters::resolveRoundKopecks(true) ? 'Y' : 'N';
+        $this->initialRoundKopecks = $round;
+        $this->roundKopecks = $round;
+    }
+
+    #[On('channels-group-settings-synced')]
+    public function syncFromParent(string $grouping, string $roundKopecks): void
+    {
+        $resolved = ChannelReportGrouping::from(SharedProductFilters::normalizeGrouping($grouping));
+        $round = $roundKopecks === 'N' ? 'N' : 'Y';
+
+        $this->initialGrouping = $resolved;
+        $this->grouping = $resolved;
         $this->initialRoundKopecks = $round;
         $this->roundKopecks = $round;
     }

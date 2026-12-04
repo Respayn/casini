@@ -39,7 +39,7 @@
                             icon="icons.check"
                             label="Применить изменения для всех"
                             variant="primary"
-                            wire:click="$parent.applyGrouping($wire.grouping, $wire.roundKopecks)"
+                            wire:click="$parent.applyGrouping($wire.grouping, $wire.roundKopecks, $wire.initialGrouping, $wire.initialRoundKopecks)"
                             x-on:click="$dispatch('modal-hide', { name: 'group-settings-modal' })"
                         />
                     @else

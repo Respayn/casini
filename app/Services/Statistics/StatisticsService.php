@@ -145,14 +145,40 @@ class StatisticsService
     /**
      * Модалка «Настроить отчет»: KPI, накопление, детализация, группировка, «нет плана».
      */
-    public function saveAgencyModalSettings(StatisticsReportQueryData $settings, ?int $agencyId = null): void
-    {
+    public function saveAgencyModalSettings(
+        StatisticsReportQueryData $settings,
+        ?int $agencyId = null,
+        ?StatisticsReportQueryData $originalSettings = null,
+    ): void {
         $agencyId ??= $this->currentAgencyId();
         if ($agencyId === null) {
             return;
         }
 
-        $this->agencySettingsRepository->save($agencyId, $settings->agencyModalSettings());
+        $nextPayload = $settings->agencyModalSettings();
+        $prevPayload = $originalSettings?->agencyModalSettings();
+
+        $this->agencySettingsRepository->updateAtomically(
+            $agencyId,
+            function (array $current) use ($nextPayload, $prevPayload): array {
+                if ($prevPayload === null) {
+                    return array_merge($current, $nextPayload);
+                }
+
+                foreach ($nextPayload as $key => $value) {
+                    if (($prevPayload[$key] ?? null) !== $value) {
+                        $current[$key] = $value;
+                    }
+                }
+
+                return $current;
+            },
+        );
+
+        $fresh = $this->agencySettingsRepository->get($agencyId);
+        if ($fresh !== null) {
+            $settings->applyAgencyModalSettings($fresh);
+        }
     }
 
     public function getReportData(StatisticsReportQueryData $query, ?int $projectId = null): TableReportData

@@ -220,7 +220,7 @@ class extends Component
             SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId),
         );
         $this->roundKopecks = SharedProductFilters::resolveRoundKopecks(true, $this->agencyId) ? 'Y' : 'N';
-        $this->statisticsService->saveAgencyModalSettings($this->queryData, $this->agencyId);
+        $this->statisticsService->saveAgencyModalSettings($this->queryData, $this->agencyId, $this->originalQueryData);
 
         $this->originalQueryData = null;
         $this->originalRoundKopecks = null;
