@@ -6,27 +6,15 @@
         <div class="flex items-center gap-2">
             <h1>Статистика</h1>
             <x-overlay.modal-trigger name="report-settings-modal" wire:click="saveSettingsSnapshot">
-                <button
-                    type="button"
-                    class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-secondary-text transition hover:text-primary disabled:cursor-not-allowed"
-                    title="Настроить отчет"
-                    aria-label="Настроить отчет"
-                >
-                    <x-icons.settings />
-                </button>
+                <x-report.settings-gear :count="$this->reportSettingsDeviationCount" />
             </x-overlay.modal-trigger>
         </div>
-        <div class="flex items-center gap-2.5">
-            <x-button.button href="{{ route('system-settings.clients-and-projects', ['createClient' => 1]) }}" icon="icons.plus"
-                label="Добавить клиента" />
-            <x-button.button href="{{ route('system-settings.clients-and-projects.projects.manage') }}"
-                icon="icons.plus" label="Добавить клиенто-проект" variant="primary" />
-        </div>
+        <x-report.add-clients-actions :can-edit="$this->canEditClientsAndProjects" />
     </div>
 
     {{-- Фильтры --}}
     @php
-        $reportLoadingTargets = 'queryData.showInactive, queryData.includeVat, queryData.dateFrom, queryData.dateTo, applySettingsSnapshot, onSidebarProjectSelected, onSidebarProjectCleared, clearSidebarProjectFilter';
+        $reportLoadingTargets = 'queryData.showInactive, queryData.includeVat, queryData.dateFrom, queryData.dateTo, applySettingsSnapshot, applyReportSettingsForAgency, onSidebarProjectSelected, onSidebarProjectCleared, clearSidebarProjectFilter';
         $lockRefreshSlice = $isReportDataRefreshing && ! $isAutomaticDataRefresh;
         $lockRefreshSliceTitle = 'Пока идёт обновление данных, НДС и период менять нельзя';
     @endphp
@@ -77,6 +65,7 @@
         <x-report.table-toolbar
             :last-refresh-label="$lastDataRefreshLabel"
             :confirm-unfiltered-refresh="$sidebarProjectId === null"
+            :can-refresh="$this->canEditReportSettings"
         />
     </div>
 
@@ -93,9 +82,10 @@
         @if (! $this->reportData->hasProjectRows())
             <div class="mt-20 flex flex-col items-center gap-4">
                 <span class="text-caption-text">Нет клиенто-проектов для отображения статистики</span>
-                <div>
-                    <x-button.button icon="icons.plus" label="Добавить клиенто-проект" variant="primary" />
-                </div>
+                <x-report.add-clients-actions
+                    :can-edit="$this->canEditClientsAndProjects"
+                    :show-add-client="false"
+                />
             </div>
         @else
             <div x-data="{ expandedGroups: {} }">
@@ -150,26 +140,25 @@
                         @endforeach
                     </x-data.table-columns>
                     <x-data.table-rows>
-                        @php $clientProjectStripe = 0; @endphp
+                        @php
+                            $clientProjectStripe = 0;
+                            $isFlatView = $sidebarProjectId !== null || $queryData->grouping->value === 'none';
+                            $pinnedField = $this->pinnedGroupingColumnField();
+                        @endphp
                         @foreach ($this->reportData->groups as $groupIndex => $group)
-                            {{-- Итого по группе --}}
-                            @unless (empty($group->summary))
-                                <x-data.table-row wire:key="group.{{ $groupIndex }}.name">
-                                    <x-data.table-cell colspan="100">
-                                        <div class="flex cursor-pointer items-center gap-2"
-                                            x-on:click="expandedGroups['group-{{ $groupIndex }}'] = !expandedGroups['group-{{ $groupIndex }}']">
-                                            <span class="font-bold">{{ $group->groupLabel }}</span>
-                                            <x-icons.accordion-arrow class="transition-transform duration-200"
-                                                x-bind:class="{ 'rotate-180': expandedGroups['group-{{ $groupIndex }}'] }" />
-                                        </div>
-                                    </x-data.table-cell>
-                                </x-data.table-row>
+                            {{-- Итого по группе: стрелка в первой (закреплённой) колонке --}}
+                            @unless ($isFlatView || empty($group->summary))
                                 <x-data.table-row wire:key="group.{{ $groupIndex }}.summary">
                                     @if ($this->isRefreshGroupPending($group))
                                         <x-report.table-row-skeleton :columns="$this->visibleColumns" />
                                     @else
                                         @foreach ($this->visibleColumns as $column)
-                                            @if (in_array($column->component, ['fact', 'summary'], true))
+                                            @if ($pinnedField !== null && $column->field === $pinnedField)
+                                                <x-report.group-toggle-cell
+                                                    :label="$group->groupLabel"
+                                                    :group-index="$groupIndex"
+                                                />
+                                            @elseif (in_array($column->component, ['fact', 'summary'], true))
                                                 <x-dynamic-component
                                                     :component="'statistics.rows.summary.' . $column->component"
                                                     :params="$group->summary->get($column->field)"
@@ -192,7 +181,7 @@
                                     $clientProjectStripe++;
                                     $rowPending = $this->isRefreshRowPending((int) $row->id);
                                 @endphp
-                                @if ($queryData->grouping->value === 'none')
+                                @if ($isFlatView)
                                     <x-data.table-row
                                         wire:key="row.{{ $row->id }}"
                                         :bg-color="$rowBgColor"
@@ -219,7 +208,7 @@
                                     </x-data.table-row>
                                 @else
                                     <x-data.table-row
-                                        x-show="expandedGroups['group-{{ $groupIndex }}']"
+                                        x-bind:class="{ 'report-group-data-row-collapsed': !expandedGroups['group-{{ $groupIndex }}'] }"
                                         wire:key="row.{{ $row->id }}"
                                         :bg-color="$rowBgColor"
                                     >
@@ -247,26 +236,32 @@
                             @endforeach
                         @endforeach
                         {{-- Итого по таблице --}}
-                        <x-data.table-row>
-                            @if ($this->isRefreshTableSummaryPending())
-                                <x-report.table-row-skeleton :columns="$this->visibleColumns" />
-                            @else
-                                @foreach ($this->visibleColumns as $column)
-                                    @if (in_array($column->component, ['fact', 'summary'], true))
-                                        <x-dynamic-component
-                                            :component="'statistics.rows.summary.' . $column->component"
-                                            :params="$this->reportData->summary->get($column->field)"
-                                            :highlight-unmet-kpi="$queryData->highlightUnmetKpi === 'Y'"
-                                        />
-                                    @else
-                                        <x-dynamic-component
-                                            :component="'statistics.rows.summary.' . $column->component"
-                                            :params="$this->reportData->summary->get($column->field)"
-                                        />
-                                    @endif
-                                @endforeach
-                            @endif
-                        </x-data.table-row>
+                        @unless ($sidebarProjectId !== null)
+                            <x-data.table-row>
+                                @if ($this->isRefreshTableSummaryPending())
+                                    <x-report.table-row-skeleton :columns="$this->visibleColumns" />
+                                @else
+                                    @foreach ($this->visibleColumns as $column)
+                                        @if ($loop->first)
+                                            <x-data.table-cell class="bg-table-summary-bg whitespace-nowrap font-bold">
+                                                Итого
+                                            </x-data.table-cell>
+                                        @elseif (in_array($column->component, ['fact', 'summary'], true))
+                                            <x-dynamic-component
+                                                :component="'statistics.rows.summary.' . $column->component"
+                                                :params="$this->reportData->summary->get($column->field)"
+                                                :highlight-unmet-kpi="$queryData->highlightUnmetKpi === 'Y'"
+                                            />
+                                        @else
+                                            <x-dynamic-component
+                                                :component="'statistics.rows.summary.' . $column->component"
+                                                :params="$this->reportData->summary->get($column->field)"
+                                            />
+                                        @endif
+                                    @endforeach
+                                @endif
+                            </x-data.table-row>
+                        @endunless
                     </x-data.table-rows>
                 </x-data.table>
             </x-panel.scroll-panel>
@@ -280,13 +275,37 @@
         <x-slot:body>
             <x-panel.scroll-panel style="max-height: min(25rem, calc(100vh - 14rem))">
                 <div class="flex flex-col gap-2.5" x-data x-sort="$wire.sortColumn($item, $position)">
-                    @foreach ($queryData->columns as $index => $column)
-                        <div class="flex items-center gap-2.5" wire:key="column.{{ $column->field }}"
-                            x-sort:item="'{{ $column->field }}'">
-                            <x-icons.burger class="text-secondary-text cursor-pointer" x-sort:handle />
-                            <x-form.checkbox wire:model="queryData.columns.{{ $index }}.isVisible" />
-                            <label>{{ $column->label }}</label>
-                        </div>
+                    @php $pinnedField = $this->pinnedGroupingColumnField(); @endphp
+                    @foreach ($queryData->columns->sortBy(fn ($col) => ($pinnedField !== null && $col->field === $pinnedField) ? -1 : $col->order) as $column)
+                        @php
+                            $isPinned = $pinnedField !== null && $column->field === $pinnedField;
+                            $columnIndex = $queryData->columns->search(fn ($col) => $col->field === $column->field);
+                        @endphp
+                        @if ($isPinned)
+                            <div
+                                class="flex items-center gap-2.5"
+                                wire:key="column.{{ $column->field }}"
+                            >
+                                <x-icons.burger class="text-secondary-text pointer-events-none" />
+                                <x-form.checkbox
+                                    :checked="true"
+                                    :disabled="true"
+                                />
+                                <label>{{ $column->label }}</label>
+                            </div>
+                        @else
+                            <div
+                                class="flex items-center gap-2.5"
+                                wire:key="column.{{ $column->field }}"
+                                x-sort:item="'{{ $column->field }}'"
+                            >
+                                <x-icons.burger class="text-secondary-text cursor-pointer" x-sort:handle />
+                                <x-form.checkbox
+                                    wire:model="queryData.columns.{{ $columnIndex }}.isVisible"
+                                />
+                                <label>{{ $column->label }}</label>
+                            </div>
+                        @endif
                     @endforeach
                 </div>
             </x-panel.scroll-panel>
@@ -317,9 +336,10 @@
                         <div>
                             <x-form.select
                                 wire:model="queryData.highlightUnmetKpi"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
                                     ['label' => 'Да', 'value' => 'Y'],
-                                    ['label' => 'Нет', 'value' => 'N'],
+                                    ['label' => 'Нет', 'value' => 'N', 'isDefault' => true],
                                 ]"
                             />
                         </div>
@@ -330,8 +350,9 @@
                         <div>
                             <x-form.select
                                 wire:model="queryData.accumulateData"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
-                                    ['label' => 'Да', 'value' => 'Y'],
+                                    ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
                                     ['label' => 'Нет', 'value' => 'N'],
                                 ]"
                             />
@@ -341,22 +362,44 @@
                     <x-form.form-field>
                         <x-form.form-label>Детализация</x-form.form-label>
                         <div>
-                            <x-form.select :options="[
-        ['label' => 'По дням', 'value' => 'by_day'],
-        ['label' => 'По неделям', 'value' => 'by_week'],
-        ['label' => 'По месяцам', 'value' => 'by_month']
-    ]"                            wire:model="queryData.detailLevel"></x-form.select>
+                            <x-form.select
+                                wire:model="queryData.detailLevel"
+                                :disabled="! $this->canEditReportSettings"
+                                :options="[
+                                    ['label' => 'По дням', 'value' => 'by_day'],
+                                    ['label' => 'По неделям', 'value' => 'by_week', 'isDefault' => true],
+                                    ['label' => 'По месяцам', 'value' => 'by_month'],
+                                ]"
+                            />
                         </div>
                     </x-form.form-field>
 
                     <x-form.form-field>
                         <x-form.form-label>Сгруппировать отчет</x-form.form-label>
                         <div>
-                            <x-form.select :options="[
-        ['label' => 'Без группировки', 'value' => 'none'],
-        ['label' => 'По клиентам', 'value' => 'clients'],
-        ['label' => 'По типу клиенто-проекта', 'value' => 'project_type'],
-    ]" wire:model="queryData.grouping"></x-form.select>
+                            <x-form.select
+                                wire:model="queryData.grouping"
+                                :disabled="! $this->canEditReportSettings"
+                                :options="[
+                                    ['label' => 'Без группировки', 'value' => 'none', 'isDefault' => true],
+                                    ['label' => 'По клиентам', 'value' => 'clients'],
+                                    ['label' => 'По типу клиенто-проекта', 'value' => 'project_type'],
+                                ]"
+                            />
+                        </div>
+                    </x-form.form-field>
+
+                    <x-form.form-field>
+                        <x-form.form-label>Округлять копейки?</x-form.form-label>
+                        <div>
+                            <x-form.select
+                                wire:model="roundKopecks"
+                                :disabled="! $this->canEditReportSettings"
+                                :options="[
+                                    ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
+                                    ['label' => 'Нет', 'value' => 'N'],
+                                ]"
+                            />
                         </div>
                     </x-form.form-field>
 
@@ -367,8 +410,9 @@
                         <div>
                             <x-form.select
                                 wire:model="queryData.treatMissingPlanAsUnmet"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
-                                    ['label' => 'Да', 'value' => 'Y'],
+                                    ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
                                     ['label' => 'Нет', 'value' => 'N'],
                                 ]"
                             />
@@ -377,13 +421,24 @@
                 </x-form.form>
 
                 <div class="mt-7 flex justify-between">
-                    <x-button
-                        icon="icons.check"
-                        label="Применить изменения для всех"
-                        variant="primary"
-                        wire:click="applySettingsSnapshot"
-                        x-on:click="$dispatch('modal-hide', { name: 'report-settings-modal' })"
-                    />
+                    <x-permissions.field-guard :enabled="$this->canEditReportSettings" :fill="false">
+                        @if ($this->canEditReportSettings)
+                            <x-button
+                                icon="icons.check"
+                                label="Применить изменения для всех"
+                                variant="primary"
+                                wire:click="applyReportSettingsForAgency"
+                                x-on:click="$dispatch('modal-hide', { name: 'report-settings-modal' })"
+                            />
+                        @else
+                            <x-button
+                                icon="icons.check"
+                                label="Применить изменения для всех"
+                                variant="primary"
+                                disabled
+                            />
+                        @endif
+                    </x-permissions.field-guard>
                     <x-button label="Отмена"
                         x-on:click="$dispatch('modal-hide', { name: 'report-settings-modal' }); $wire.dropSettingsSnapshot()" />
                 </div>

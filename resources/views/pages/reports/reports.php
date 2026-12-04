@@ -1,8 +1,13 @@
 <?php
 
+use App\Enums\ChannelReportGrouping;
+use App\Enums\PermissionGroup;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
+use App\Services\AgencyReportViewSettingsService;
+use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
 use App\Support\SidebarProjectAccess;
+use App\Support\SystemSettingsSectionPermissions;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
@@ -15,6 +20,7 @@ use Src\Application\Reports\Download\DownloadReportFileQuery;
 use Src\Application\Reports\Download\DownloadReportFileQueryHandler;
 use Src\Application\Reports\GetList\GetReportsListQuery;
 use Src\Application\Reports\GetList\GetReportsListQueryHandler;
+use Src\Application\Reports\GetList\ReportListItemDto;
 use Src\Domain\Reports\ReportRepositoryInterface;
 use Src\Presentation\Livewire\Traits\WithColumnSettings;
 
@@ -42,7 +48,7 @@ new
                 ['key' => 'template', 'label' => 'Шаблон'],
                 ['key' => 'client', 'label' => 'Клиент'],
                 ['key' => 'id', 'label' => 'ID'],
-                ['key' => 'channel', 'label' => 'Канал'],
+                ['key' => 'channel', 'label' => 'Тип клиенто-проекта'],
                 ['key' => 'project', 'label' => 'Клиенто-проект'],
                 ['key' => 'period', 'label' => 'Период'],
                 ['key' => 'specialist', 'label' => 'Специалист'],
@@ -53,6 +59,12 @@ new
 
         public ?int $pendingDownloadId = null;
 
+        public ?string $actionMessage = null;
+
+        public string $actionMessageType = 'success';
+
+        public ?int $agencyId = null;
+
         /** @var list<string> */
         public array $generationWarnings = [];
 
@@ -62,10 +74,32 @@ new
 
         public Carbon $periodTo;
 
+        /**
+         * Группировка списка: none | clients | project_type (как в Каналах).
+         * Общая для продуктов через SharedProductFilters.
+         * Для «типа» - полное имя типа клиенто-проекта (channelGroupLabel).
+         */
+        public string $grouping = 'none';
+
+        /** Черновик группировки в модалке «Настроить отчет». */
+        public string $groupingDraft = 'none';
+
         public array $columnSettings = [];
 
         /** Снимок настроек до открытия модалки */
         public array $columnSettingsSnapshot = [];
+
+        #[Computed]
+        public function reportSettingsDeviationCount(): int
+        {
+            return ReportSettingsDeviationCount::forGroupingOnly($this->grouping);
+        }
+
+        #[Computed]
+        public function canEditReportSettings(): bool
+        {
+            return SystemSettingsSectionPermissions::userCanEdit(PermissionGroup::REPORTS, Auth::user());
+        }
 
         #[Computed]
         public function canCreateReports(): bool
@@ -84,6 +118,13 @@ new
             return $user !== null && $user->can('full reports');
         }
 
+        private AgencyReportViewSettingsService $agencyReportViewSettings;
+
+        public function boot(AgencyReportViewSettingsService $agencyReportViewSettings): void
+        {
+            $this->agencyReportViewSettings = $agencyReportViewSettings;
+        }
+
         public function mount()
         {
             if (Session::has('download')) {
@@ -99,13 +140,100 @@ new
 
             $this->periodFrom = Carbon::now()->startOfMonth()->startOfDay();
             $this->periodTo = $this->periodFrom->copy();
+            $this->agencyId = $this->agencyReportViewSettings->currentAgencyId();
+            $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
             $this->showInactiveProjects = SharedProductFilters::resolveShowInactive($this->showInactiveProjects);
+            $this->grouping = SharedProductFilters::resolveGrouping($this->grouping, $this->agencyId);
+            $this->groupingDraft = $this->grouping;
+        }
+
+        public function openReportSettings(): void
+        {
+            $this->grouping = SharedProductFilters::normalizeGrouping($this->grouping);
+            $this->groupingDraft = $this->grouping;
+        }
+
+        public function applyReportGrouping(): void
+        {
+            SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::REPORTS, Auth::user());
+
+            if (! $this->agencyReportViewSettings->matchesCurrentAgency($this->agencyId)) {
+                $this->actionMessage = 'Контекст агентства изменился в другой вкладке. Обновите страницу, чтобы применить настройки.';
+                $this->actionMessageType = 'error';
+
+                return;
+            }
+
+            SharedProductFilters::rememberGrouping($this->groupingDraft, $this->agencyId);
+            $this->grouping = SharedProductFilters::normalizeGrouping($this->groupingDraft);
+            $this->groupingDraft = $this->grouping;
+            $this->agencyReportViewSettings->save(grouping: $this->grouping, agencyId: $this->agencyId);
+            unset($this->reportGroups, $this->isFlatGroupingView, $this->visibleColumns);
+        }
+
+        public function cancelReportSettings(): void
+        {
+            $this->groupingDraft = $this->grouping;
+        }
+
+        protected function pinnedColumnKey(): ?string
+        {
+            return SharedProductFilters::pinnedColumnField(
+                $this->grouping,
+                clientField: 'client',
+                projectTypeField: 'channel',
+            );
+        }
+
+        #[Computed]
+        public function isFlatGroupingView(): bool
+        {
+            return $this->sidebarProjectId !== null
+                || $this->grouping === ChannelReportGrouping::NONE->value;
+        }
+
+        /**
+         * @return list<array{key: string, label: ?string, rows: list<ReportListItemDto>}>
+         */
+        #[Computed]
+        public function reportGroups(): array
+        {
+            $reports = $this->reports;
+
+            if ($this->isFlatGroupingView) {
+                return [[
+                    'key' => 'flat',
+                    'label' => null,
+                    'rows' => $reports,
+                ]];
+            }
+
+            $byClients = $this->grouping === ChannelReportGrouping::CLIENTS->value;
+
+            $grouped = [];
+            foreach ($reports as $report) {
+                $label = $byClients ? $report->clientName : $report->channelGroupLabel;
+                $groupKey = $byClients
+                    ? 'client-' . $report->clientId
+                    : 'type-' . md5($label);
+
+                if (! isset($grouped[$groupKey])) {
+                    $grouped[$groupKey] = [
+                        'key' => $groupKey,
+                        'label' => $label,
+                        'rows' => [],
+                    ];
+                }
+                $grouped[$groupKey]['rows'][] = $report;
+            }
+
+            return array_values($grouped);
         }
 
         public function updatedShowInactiveProjects(): void
         {
             SharedProductFilters::rememberShowInactive($this->showInactiveProjects);
-            unset($this->reports);
+            unset($this->reports, $this->reportGroups, $this->isFlatGroupingView);
         }
 
         public function updatedPeriodFrom(): void
@@ -155,7 +283,7 @@ new
 
         protected function afterSidebarProjectFilterChanged(): void
         {
-            unset($this->reports);
+            unset($this->reports, $this->reportGroups, $this->isFlatGroupingView);
         }
 
         public function download(DownloadReportFileQueryHandler $queryHandler, int $reportId)
@@ -175,7 +303,7 @@ new
             $this->resetErrorBag();
 
             $command->handle(new DeleteReportCommand($reportId));
-            unset($this->reports);
+            unset($this->reports, $this->reportGroups, $this->isFlatGroupingView);
         }
 
         private function ensureCanDeleteReports(): void

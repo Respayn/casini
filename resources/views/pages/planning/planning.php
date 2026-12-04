@@ -1,8 +1,14 @@
 <?php
 
+use App\Enums\ChannelReportGrouping;
+use App\Enums\PermissionGroup;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
+use App\Services\AgencyReportViewSettingsService;
+use App\Support\ClientsAndProjectsPermissions;
+use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
 use App\Support\SidebarProjectAccess;
+use App\Support\SystemSettingsSectionPermissions;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
@@ -30,6 +36,15 @@ new
          */
         public bool $includeVat = false;
 
+        /**
+         * Группировка таблицы: none | clients | project_type (как в Каналах).
+         * Общая для продуктов через SharedProductFilters.
+         */
+        public string $grouping = 'none';
+
+        /** Черновик группировки в модалке «Настроить отчет». */
+        public string $groupingDraft = 'none';
+
         public array $tableData = [];
 
         public bool $hasChanges = false;
@@ -47,24 +62,141 @@ new
          */
         public ?string $leaveGuardIntent = null;
 
-        public ?string $pendingNavigateUrl = null;
+        public ?string $actionMessage = null;
+
+        public string $actionMessageType = 'success';
+
+        public ?int $agencyId = null;
 
         public ?int $pendingYear = null;
 
         private ProjectPlanService $projectPlanService;
 
-        public function boot(ProjectPlanService $projectPlanService): void
-        {
+        private AgencyReportViewSettingsService $agencyReportViewSettings;
+
+        public function boot(
+            ProjectPlanService $projectPlanService,
+            AgencyReportViewSettingsService $agencyReportViewSettings,
+        ): void {
             $this->projectPlanService = $projectPlanService;
+            $this->agencyReportViewSettings = $agencyReportViewSettings;
         }
 
         public function mount(): void
         {
             $this->year = Carbon::now()->year;
             $this->loadedYear = $this->year;
+            $this->agencyId = $this->agencyReportViewSettings->currentAgencyId();
+            $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
             $this->showInactive = SharedProductFilters::resolveShowInactive($this->showInactive);
             $this->includeVat = SharedProductFilters::resolveIncludeVat($this->includeVat);
+            $this->grouping = SharedProductFilters::resolveGrouping($this->grouping, $this->agencyId);
+            $this->groupingDraft = $this->grouping;
             $this->loadTableData();
+        }
+
+        public function openReportSettings(): void
+        {
+            $this->grouping = SharedProductFilters::normalizeGrouping($this->grouping);
+            $this->groupingDraft = $this->grouping;
+        }
+
+        public function applyReportGrouping(): void
+        {
+            SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::PLANNING, Auth::user());
+
+            if (! $this->agencyReportViewSettings->matchesCurrentAgency($this->agencyId)) {
+                $this->actionMessage = 'Контекст агентства изменился в другой вкладке. Обновите страницу, чтобы применить настройки.';
+                $this->actionMessageType = 'error';
+
+                return;
+            }
+
+            SharedProductFilters::rememberGrouping($this->groupingDraft, $this->agencyId);
+            $this->grouping = SharedProductFilters::normalizeGrouping($this->groupingDraft);
+            $this->groupingDraft = $this->grouping;
+            $this->agencyReportViewSettings->save(grouping: $this->grouping, agencyId: $this->agencyId);
+            unset($this->planGroups, $this->isFlatGroupingView);
+        }
+
+        public function cancelReportSettings(): void
+        {
+            $this->groupingDraft = $this->grouping;
+        }
+
+        public function isTypeFirstColumn(): bool
+        {
+            return $this->grouping === ChannelReportGrouping::PROJECT_TYPE->value
+                && $this->sidebarProjectId === null;
+        }
+
+        #[Computed]
+        public function reportSettingsDeviationCount(): int
+        {
+            return ReportSettingsDeviationCount::forGroupingOnly($this->grouping);
+        }
+
+        #[Computed]
+        public function canEditClientsAndProjects(): bool
+        {
+            return ClientsAndProjectsPermissions::userCanEdit(Auth::user());
+        }
+
+        #[Computed]
+        public function canEditReportSettings(): bool
+        {
+            return SystemSettingsSectionPermissions::userCanEdit(PermissionGroup::PLANNING, Auth::user());
+        }
+
+        #[Computed]
+        public function isFlatGroupingView(): bool
+        {
+            return $this->sidebarProjectId !== null
+                || $this->grouping === ChannelReportGrouping::NONE->value;
+        }
+
+        /**
+         * @return list<array{key: string, label: ?string, rows: list<array{index: int, data: array}>}>
+         */
+        #[Computed]
+        public function planGroups(): array
+        {
+            $rows = [];
+            foreach ($this->tableData as $index => $row) {
+                $rows[] = [
+                    'index' => (int) $index,
+                    'data' => $row,
+                ];
+            }
+
+            if ($this->isFlatGroupingView) {
+                return [[
+                    'key' => 'flat',
+                    'label' => null,
+                    'rows' => $rows,
+                ]];
+            }
+
+            $byClients = $this->grouping === ChannelReportGrouping::CLIENTS->value;
+
+            $grouped = [];
+            foreach ($rows as $item) {
+                $label = (string) ($item['data'][$byClients ? 'client_name' : 'department'] ?? '-');
+                $groupKey = $byClients
+                    ? 'client-' . (string) ($item['data']['client_id'] ?? $label)
+                    : 'type-' . md5($label);
+
+                if (! isset($grouped[$groupKey])) {
+                    $grouped[$groupKey] = [
+                        'key' => $groupKey,
+                        'label' => $label,
+                        'rows' => [],
+                    ];
+                }
+                $grouped[$groupKey]['rows'][] = $item;
+            }
+
+            return array_values($grouped);
         }
 
         public function loadTableData()
@@ -110,6 +242,7 @@ new
             }
 
             $this->loadTableData();
+            unset($this->planGroups, $this->isFlatGroupingView);
         }
 
         public function updatedYear(int $value): void

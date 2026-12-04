@@ -66,7 +66,7 @@ new class extends Component
 };
 ?>
 
-<x-data.table-cell class="!p-0 h-1">
+<x-data.table-cell class="!p-0 h-full">
     <div class="grid auto-rows-fr h-full divide-y divide-table-cell" x-data="{
         parameters: @js($parameters),
         month: {{ $month }},
@@ -137,8 +137,29 @@ new class extends Component
             if (Number.isNaN(num)) {
                 return null;
             }
+            // Деньги на экране - целые рубли, как в Статистике; в базе по-прежнему с копейками.
+            if (this.isVatKey(key) && this.includeVat) {
+                return Math.round(num * this.vatMultiplier);
+            }
+            if (this.isVatKey(key)) {
+                return Math.round(num);
+            }
+            return num;
+        },
+
+        toEditableValue(netValue, key) {
+            if (netValue === null || netValue === '' || Number.isNaN(netValue)) {
+                return null;
+            }
+            const num = parseFloat(netValue);
+            if (Number.isNaN(num)) {
+                return null;
+            }
             if (this.isVatKey(key) && this.includeVat) {
                 return Math.round(num * this.vatMultiplier * 100) / 100;
+            }
+            if (this.isVatKey(key)) {
+                return Math.round(num * 100) / 100;
             }
             return num;
         },
@@ -212,8 +233,9 @@ new class extends Component
                     return new Intl.NumberFormat('ru-RU', {
                         style: 'currency',
                         currency: 'RUB',
-                        maximumFractionDigits: 2
-                    }).format(num);
+                        minimumFractionDigits: 0,
+                        maximumFractionDigits: 0
+                    }).format(Math.round(num));
                 case 'percent':
                     return new Intl.NumberFormat('ru-RU', {
                         minimumFractionDigits: 0,
@@ -237,14 +259,16 @@ new class extends Component
             <div x-data="{
                         isEditing: false,
                         localValue: null,
+                        initialValue: null,
                         tipOpen: false,
 
                         startEdit() {
                             if (!canEdit || parameter.is_calculated || this.isEditing) return;
                             this.isEditing = true;
                             const net = parameters[index].plans[month];
-                            const shown = toDisplay(net, parameter.key);
-                            this.localValue = shown;
+                            const editable = toEditableValue(net, parameter.key);
+                            this.initialValue = editable;
+                            this.localValue = editable;
                             this.$nextTick(() => $refs.input.focus());
                         },
 
@@ -258,15 +282,22 @@ new class extends Component
                                 const num = parseFloat(value);
                                 if (Number.isNaN(num)) {
                                     value = null;
-                                } else if (parameter.format === 'integer' || parameter.format === 'percent') {
+                                } else if (
+                                    parameter.format === 'integer'
+                                    || parameter.format === 'percent'
+                                ) {
                                     value = Math.round(num);
+                                } else if (parameter.format === 'currency') {
+                                    value = Math.round(num * 100) / 100;
                                 } else {
                                     value = num;
                                 }
                             }
 
-                            // Экранное число → без НДС для базы
-                            const storageValue = value === null ? null : toStorage(value, parameter.key);
+                            // Клик без правки: базу не перезаписываем.
+                            if (value === this.initialValue) {
+                                return;
+                            }
 
                             let prev = parameters[index].plans[month];
                             if (prev === '' || prev === undefined) {
@@ -281,6 +312,9 @@ new class extends Component
                                     prev = prevNum;
                                 }
                             }
+
+                            // Экранное число → без НДС для базы
+                            const storageValue = value === null ? null : toStorage(value, parameter.key);
 
                             if (prev === null && storageValue === null) {
                                 return;

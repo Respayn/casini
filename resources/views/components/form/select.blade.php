@@ -224,10 +224,18 @@
                 :key="option['{{ $valueKey }}']"
             >
                 <div
-                    class="hover:bg-primary flex min-h-[42px] cursor-pointer items-center bg-white pe-10 ps-4 last:rounded-b-[5px] hover:text-white"
+                    class="group hover:bg-primary flex min-h-[42px] cursor-pointer items-center gap-2 bg-white pe-4 ps-4 last:rounded-b-[5px] hover:text-white"
                     x-on:click="select( option['{{ $valueKey }}'])"
-                    x-text="option['{{ $labelKey }}']"
                 >
+                    <span class="min-w-0 flex-1 overflow-hidden" x-text="option['{{ $labelKey }}']"></span>
+                    <span
+                        x-show="option.isDefault === true"
+                        class="inline-flex shrink-0 text-secondary-text group-hover:text-white"
+                        title="значение по умолчанию"
+                        aria-label="значение по умолчанию"
+                    >
+                        <x-icons.home class="h-4 w-4" />
+                    </span>
                 </div>
             </template>
         </div>
