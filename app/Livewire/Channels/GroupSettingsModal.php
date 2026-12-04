@@ -26,20 +26,6 @@ class GroupSettingsModal extends Component
         $this->roundKopecks = $round;
     }
 
-    public function apply(): void
-    {
-        $this->roundKopecks = $this->roundKopecks === 'N' ? 'N' : 'Y';
-        $this->initialGrouping = $this->grouping;
-        $this->initialRoundKopecks = $this->roundKopecks;
-
-        $this->dispatch(
-            'group-settings-applied',
-            grouping: $this->grouping->value,
-            roundKopecks: $this->roundKopecks,
-        );
-        $this->dispatch('modal-hide', name: 'group-settings-modal');
-    }
-
     public function cancel(): void
     {
         $this->grouping = $this->initialGrouping;

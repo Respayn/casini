@@ -13,7 +13,6 @@ use App\Services\AgencyReportViewSettingsService;
 use App\Support\SharedProductFilters;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
-use Livewire\Attributes\On;
 use Livewire\Attributes\Renderless;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -272,7 +271,6 @@ class extends Component
         return $this->channelReportService->getReportData($query, $this->sidebarProjectId);
     }
 
-    #[On('group-settings-applied')]
     public function applyGrouping($grouping, $roundKopecks = 'Y')
     {
         $round = $roundKopecks !== 'N';

@@ -35,7 +35,8 @@
                     icon="icons.check"
                     label="Применить изменения для всех"
                     variant="primary"
-                    wire:click="apply"
+                    wire:click="$parent.applyGrouping($wire.grouping, $wire.roundKopecks)"
+                    x-on:click="$dispatch('modal-hide', { name: 'group-settings-modal' })"
                 />
                 <x-button wire:click="cancel" label="Отмена" />
             </div>
