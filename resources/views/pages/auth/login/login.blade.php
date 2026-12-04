@@ -21,6 +21,8 @@
         @php
             $pendingNotice = $errors->first('pending_email') ?: session('pending_email');
             $inactiveNotice = $errors->first('inactive') ?: session('inactive');
+            $stagingLockdownNotice = $errors->first('staging_lockdown') ?: session('staging_lockdown');
+            $productionLoginUrl = config('auth.staging_login_lockdown.production_login_url', 'https://casini.ru/login');
         @endphp
 
         @if ($pendingNotice && ! $resendStatus)
@@ -44,6 +46,20 @@
                 role="alert"
             >
                 {{ $inactiveNotice }}
+            </div>
+        @elseif ($stagingLockdownNotice)
+            <div
+                class="border-warning-red text-warning-red mb-4 break-words rounded-lg border bg-red-50 p-4 text-sm"
+                role="alert"
+            >
+                <p>{{ $stagingLockdownNotice }}</p>
+                <a
+                    href="{{ $productionLoginUrl }}"
+                    class="text-primary mt-2 inline-block font-medium underline hover:no-underline"
+                    rel="noopener noreferrer"
+                >
+                    {{ __('auth.staging_lockdown_link') }}
+                </a>
             </div>
         @endif
 

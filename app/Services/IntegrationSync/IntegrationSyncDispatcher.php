@@ -18,6 +18,8 @@ use App\Services\IntegrationSync\Collectors\YandexDirectCampaignStatsCollector;
 use App\Services\IntegrationSync\Collectors\YandexDirectDailySpendCollector;
 use App\Services\IntegrationSync\Collectors\YandexMetrikaReportsCollector;
 use App\Services\IntegrationSync\Collectors\YandexSearchApiDailyPositionsCollector;
+use App\Services\YandexSearchApiService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -66,6 +68,64 @@ class IntegrationSyncDispatcher
         return $this->startRun($localDate, $timezone, $targetDate);
     }
 
+    /**
+     * Search API: новые заказы в 00:00-06:00 МСК для local_date агентства и после 00:01 по поясу агентства.
+     * До окна - ждём; после local_date 06:00 МСК без задачи - явная отметка пропуска.
+     *
+     * @return array{created: int, resumed: int, missed: int}
+     */
+    public function dispatchSearchApiIfDue(?Carbon $nowUtc = null): array
+    {
+        $nowUtc = $nowUtc?->copy()->timezone('UTC') ?? Carbon::now('UTC');
+        $stats = ['created' => 0, 'resumed' => 0, 'missed' => 0];
+
+        $searchApi = $this->collector(YandexSearchApiDailyPositionsCollector::KEY);
+        if ($searchApi === null) {
+            return $stats;
+        }
+
+        $timezone = $this->resolveAgencyTimezone();
+        $nowLocal = $nowUtc->copy()->timezone($timezone);
+        $moscow = $nowUtc->copy()->timezone(YandexSearchApiService::DEFERRED_ORDER_TIMEZONE);
+        $agencyDayReady = $this->isDispatchWindow($nowLocal);
+
+        if ($agencyDayReady) {
+            $localDate = $nowLocal->toDateString();
+            $targetDate = $nowLocal->copy()->subDay()->toDateString();
+
+            // Окно 00:00-06:00 МСК привязано к local_date агентства, не к «сейчас час < 6».
+            // Иначе Екатеринбург 00:01 (= 22:01 МСК накануне) помечал missed до открытия окна.
+            $windowStart = Carbon::parse(
+                $localDate.' 00:00:00',
+                YandexSearchApiService::DEFERRED_ORDER_TIMEZONE,
+            );
+            $windowEnd = $windowStart->copy()->addHours(
+                YandexSearchApiService::DEFERRED_ORDER_WINDOW_END_HOUR,
+            );
+
+            $run = IntegrationSyncRun::query()
+                ->whereDate('local_date', $localDate)
+                ->where('timezone', $timezone)
+                ->first();
+
+            if ($run === null) {
+                $run = $this->startRun($localDate, $timezone, $targetDate);
+            }
+
+            if ($moscow->lt($windowStart)) {
+                // Агентство уже после 00:01, Москва ещё накануне - ждём открытия окна.
+            } elseif ($moscow->lt($windowEnd)) {
+                $stats['created'] = $this->appendSearchApiItems($run, $searchApi);
+            } else {
+                $stats['missed'] = $this->markMissedSearchApiWindow($run, $searchApi);
+            }
+        }
+
+        $stats['resumed'] = $this->resumePendingSearchApiItems();
+
+        return $stats;
+    }
+
     public function startRun(string $localDate, string $timezone, string $targetDate): IntegrationSyncRun
     {
         return DB::transaction(function () use ($localDate, $timezone, $targetDate) {
@@ -82,6 +142,10 @@ class IntegrationSyncDispatcher
             $itemsCreated = 0;
 
             foreach ($this->collectors as $collector) {
+                if ($collector->key() === YandexSearchApiDailyPositionsCollector::KEY) {
+                    continue;
+                }
+
                 foreach ($projectIds as $projectId) {
                     try {
                         if (! $collector->supportsProject((int) $projectId)) {
@@ -129,6 +193,189 @@ class IntegrationSyncDispatcher
 
             return $run;
         });
+    }
+
+    private function appendSearchApiItems(
+        IntegrationSyncRun $run,
+        IntegrationSyncCollector $searchApi,
+    ): int {
+        $projectIds = $this->activeProjectIds();
+        $position = (int) IntegrationSyncItem::query()->where('run_id', $run->id)->max('position');
+        $created = 0;
+
+        foreach ($projectIds as $projectId) {
+            try {
+                if (! $searchApi->supportsProject((int) $projectId)) {
+                    continue;
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Integration sync: Search API supportsProject failed', [
+                    'project_id' => $projectId,
+                    'message' => $e->getMessage(),
+                ]);
+
+                continue;
+            }
+
+            try {
+                $item = IntegrationSyncItem::query()->firstOrCreate(
+                    [
+                        'run_id' => $run->id,
+                        'project_id' => (int) $projectId,
+                        'collector' => YandexSearchApiDailyPositionsCollector::KEY,
+                    ],
+                    [
+                        'status' => IntegrationSyncItemStatus::Pending,
+                        'attempts' => 0,
+                        'position' => ++$position,
+                    ],
+                );
+            } catch (UniqueConstraintViolationException) {
+                continue;
+            }
+
+            if (! $item->wasRecentlyCreated) {
+                continue;
+            }
+
+            ProcessIntegrationSyncItem::dispatch($item->id);
+            $created++;
+        }
+
+        if ($created > 0 && $run->status !== IntegrationSyncRunStatus::Running) {
+            $run->update([
+                'status' => IntegrationSyncRunStatus::Running,
+                'finished_at' => null,
+            ]);
+        }
+
+        if ($created > 0) {
+            Log::info('Integration sync Search API items appended', [
+                'run_id' => $run->id,
+                'items' => $created,
+            ]);
+        }
+
+        return $created;
+    }
+
+    /**
+     * Окно 00:00-06:00 МСК уже закрыто, а задачи Search API так и не поставили - явный пропуск снимка.
+     */
+    private function markMissedSearchApiWindow(
+        IntegrationSyncRun $run,
+        IntegrationSyncCollector $searchApi,
+    ): int {
+        $projectIds = $this->activeProjectIds();
+        $position = (int) IntegrationSyncItem::query()->where('run_id', $run->id)->max('position');
+        $marked = 0;
+        $message = 'Окно ночных отложенных заказов Search API пропущено. Позиции за день не получены.';
+
+        foreach ($projectIds as $projectId) {
+            try {
+                if (! $searchApi->supportsProject((int) $projectId)) {
+                    continue;
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Integration sync: Search API supportsProject failed', [
+                    'project_id' => $projectId,
+                    'message' => $e->getMessage(),
+                ]);
+
+                continue;
+            }
+
+            $exists = IntegrationSyncItem::query()
+                ->where('run_id', $run->id)
+                ->where('project_id', (int) $projectId)
+                ->where('collector', YandexSearchApiDailyPositionsCollector::KEY)
+                ->exists();
+
+            if ($exists) {
+                continue;
+            }
+
+            try {
+                IntegrationSyncItem::query()->create([
+                    'run_id' => $run->id,
+                    'project_id' => (int) $projectId,
+                    'collector' => YandexSearchApiDailyPositionsCollector::KEY,
+                    'status' => IntegrationSyncItemStatus::Failed,
+                    'attempts' => 0,
+                    'position' => ++$position,
+                    'last_error' => $message,
+                ]);
+            } catch (UniqueConstraintViolationException) {
+                continue;
+            }
+
+            $marked++;
+        }
+
+        if ($marked > 0) {
+            $hasOpen = IntegrationSyncItem::query()
+                ->where('run_id', $run->id)
+                ->whereIn('status', [
+                    IntegrationSyncItemStatus::Pending->value,
+                    IntegrationSyncItemStatus::Processing->value,
+                ])
+                ->exists();
+
+            $run->update([
+                'status' => $hasOpen
+                    ? IntegrationSyncRunStatus::Running
+                    : IntegrationSyncRunStatus::Failed,
+                'finished_at' => $hasOpen ? null : now(),
+            ]);
+
+            Log::warning('Integration sync Search API window missed', [
+                'run_id' => $run->id,
+                'items' => $marked,
+            ]);
+        }
+
+        return $marked;
+    }
+
+    /**
+     * Незавершённые Search API задачи с прошлой ночи / ожидания выдачи.
+     * Свежие (уже в delayed job) не трогаем: порог не меньше min wait / poll.
+     * Зависший Processing (упавший воркер) возвращаем в Pending и ставим снова.
+     */
+    private function resumePendingSearchApiItems(): int
+    {
+        $staleSeconds = max(
+            240,
+            (int) config('services.yandex_search_api.deferred_min_wait_seconds', 300),
+            (int) config('services.yandex_search_api.deferred_poll_interval_seconds', 60),
+        );
+        $stuckProcessingSeconds = max($staleSeconds, 600);
+
+        IntegrationSyncItem::query()
+            ->where('collector', YandexSearchApiDailyPositionsCollector::KEY)
+            ->where('status', IntegrationSyncItemStatus::Processing)
+            ->where('updated_at', '<', now()->subSeconds($stuckProcessingSeconds))
+            ->update([
+                'status' => IntegrationSyncItemStatus::Pending,
+                'updated_at' => now(),
+            ]);
+
+        $pending = IntegrationSyncItem::query()
+            ->where('collector', YandexSearchApiDailyPositionsCollector::KEY)
+            ->where('status', IntegrationSyncItemStatus::Pending)
+            ->where('updated_at', '<', now()->subSeconds($staleSeconds))
+            ->orderBy('id')
+            ->limit(500)
+            ->get();
+
+        $resumed = 0;
+
+        foreach ($pending as $item) {
+            ProcessIntegrationSyncItem::dispatch($item->id);
+            $resumed++;
+        }
+
+        return $resumed;
     }
 
     public function resolveAgencyTimezone(): string

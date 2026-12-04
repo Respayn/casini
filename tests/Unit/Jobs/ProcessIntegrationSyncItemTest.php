@@ -309,6 +309,86 @@ class ProcessIntegrationSyncItemTest extends TestCase
         Event::assertDispatched(IntegrationSyncFailed::class);
     }
 
+    public function test_second_worker_skips_item_already_claimed(): void
+    {
+        $project = Project::factory()->create(['is_active' => true]);
+        $state = (object) ['calls' => 0];
+
+        $collector = new class($state) implements IntegrationSyncCollector
+        {
+            public function __construct(private object $state) {}
+
+            public function key(): string
+            {
+                return 'once';
+            }
+
+            public function integrationCode(): string
+            {
+                return 'once';
+            }
+
+            public function supportsProject(int $projectId): bool
+            {
+                return true;
+            }
+
+            public function collect(IntegrationSyncCollectContext $context): IntegrationSyncResult
+            {
+                $this->state->calls++;
+
+                return IntegrationSyncResult::success();
+            }
+
+            public function collectRange(
+                int $projectId,
+                Carbon $from,
+                Carbon $to,
+                ?Carbon $jobDeadline = null,
+            ): IntegrationSyncResult {
+                return IntegrationSyncResult::success();
+            }
+        };
+
+        $this->app->instance(
+            IntegrationSyncDispatcher::class,
+            new IntegrationSyncDispatcher([$collector])
+        );
+
+        $run = IntegrationSyncRun::query()->create([
+            'local_date' => '2026-08-03',
+            'timezone' => 'UTC',
+            'target_date' => '2026-08-02',
+            'status' => IntegrationSyncRunStatus::Running,
+            'started_at' => now(),
+        ]);
+
+        $item = IntegrationSyncItem::query()->create([
+            'run_id' => $run->id,
+            'project_id' => $project->id,
+            'collector' => 'once',
+            'status' => IntegrationSyncItemStatus::Pending,
+            'attempts' => 0,
+            'position' => 0,
+        ]);
+
+        // Имитация: другой воркер уже захватил задачу.
+        $item->update([
+            'status' => IntegrationSyncItemStatus::Processing,
+            'attempts' => 1,
+        ]);
+
+        (new ProcessIntegrationSyncItem($item->id))->handle(
+            app(IntegrationSyncDispatcher::class),
+            app(IntegrationSyncIssueStatus::class)
+        );
+
+        $item->refresh();
+        $this->assertSame(0, $state->calls);
+        $this->assertSame(IntegrationSyncItemStatus::Processing, $item->status);
+        $this->assertSame(1, $item->attempts);
+    }
+
     private function makeFailingCollector(): IntegrationSyncCollector
     {
         return new class implements IntegrationSyncCollector

@@ -5,6 +5,7 @@ namespace App\Services\Auth;
 use App\Enums\UserAccountStatus;
 use App\Mail\VerifyRegistrationMail;
 use App\Models\User;
+use App\Support\StagingLoginLockdown;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -14,6 +15,10 @@ use Illuminate\Validation\ValidationException;
 
 class LoginService
 {
+    public function __construct(
+        private readonly StagingLoginLockdown $stagingLoginLockdown,
+    ) {}
+
     /**
      * @throws ValidationException
      */
@@ -47,6 +52,12 @@ class LoginService
             // Ключ error bag / session для баннера на login.blade.php (inactive | pending_email), не поле userLogin.
             throw ValidationException::withMessages([
                 $status->value => $this->inactiveMessage($user),
+            ]);
+        }
+
+        if (! $this->stagingLoginLockdown->allows($user)) {
+            throw ValidationException::withMessages([
+                'staging_lockdown' => __('auth.staging_lockdown'),
             ]);
         }
 

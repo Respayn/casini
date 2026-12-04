@@ -1,5 +1,7 @@
 <?php
 
+use App\Models\User;
+
 return [
 
     /*
@@ -62,7 +64,7 @@ return [
     'providers' => [
         'users' => [
             'driver' => 'eloquent',
-            'model' => env('AUTH_MODEL', App\Models\User::class),
+            'model' => env('AUTH_MODEL', User::class),
         ],
 
         // 'users' => [
@@ -111,5 +113,24 @@ return [
     */
 
     'password_timeout' => env('AUTH_PASSWORD_TIMEOUT', 10800),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Staging login lockdown
+    |--------------------------------------------------------------------------
+    |
+    | На test.casini.ru можно оставить вход только для выбранных user id
+    | (обычно admin id=1) и показать ссылку на прод. На проде флаг не включать.
+    |
+    */
+
+    'staging_login_lockdown' => [
+        'enabled' => (bool) env('STAGING_LOGIN_LOCKDOWN', false),
+        'allowed_user_ids' => array_values(array_filter(array_map(
+            static fn (string $id): int => (int) trim($id),
+            explode(',', (string) env('STAGING_LOGIN_ALLOWED_USER_IDS', '1')),
+        ), static fn (int $id): bool => $id > 0)),
+        'production_login_url' => env('STAGING_LOGIN_PRODUCTION_URL', 'https://casini.ru/login'),
+    ],
 
 ];
