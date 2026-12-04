@@ -62,6 +62,21 @@ return new class extends Migration
 
     public function down(): void
     {
+        foreach ([
+            'yandex_metrika_search_engines_stats' => 'search_engine',
+            'yandex_metrika_goal_direct_summary' => 'goal_name',
+        ] as $table => $dimension) {
+            $hasConflictingRows = DB::table($table)
+                ->select(['project_id', $dimension, 'month'])
+                ->groupBy('project_id', $dimension, 'month')
+                ->havingRaw('COUNT(*) > 1')
+                ->exists();
+
+            if ($hasConflictingRows) {
+                throw new RuntimeException("Откат Метрики невозможен: в {$table} есть дневные и месячные строки с одинаковым ключом.");
+            }
+        }
+
         Schema::dropIfExists('yandex_metrika_visits_period_totals');
 
         Schema::table('yandex_metrika_search_engines_stats', function (Blueprint $table) {
