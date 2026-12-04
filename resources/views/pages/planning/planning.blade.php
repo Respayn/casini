@@ -551,7 +551,6 @@
             </x-panel.scroll-panel>
                 </div>
             @endif
-        </div>
     </div>
 
     <x-overlay.modal name="planning-report-settings-modal" title="Настроить отчет">
