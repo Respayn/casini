@@ -197,10 +197,7 @@ class extends Component
             return;
         }
 
-        if ($this->originalQueryData !== null
-            && $this->queryData->detailLevel !== $this->originalQueryData->detailLevel) {
-            $this->rebuildQueryDataForPeriod();
-        }
+        $renderedDetailLevel = $this->originalQueryData?->detailLevel ?? $this->queryData->detailLevel;
 
         $normalizedGrouping = SharedProductFilters::normalizeGrouping($this->queryData->grouping->value);
         $normalizedRound = $this->roundKopecks === 'N' ? 'N' : 'Y';
@@ -216,11 +213,16 @@ class extends Component
         );
         $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
 
+        $this->statisticsService->saveAgencyModalSettings($this->queryData, $this->agencyId, $this->originalQueryData);
+
+        if ($this->queryData->detailLevel !== $renderedDetailLevel) {
+            $this->rebuildQueryDataForPeriod();
+        }
+
         $this->queryData->grouping = ChannelReportGrouping::from(
             SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId),
         );
         $this->roundKopecks = SharedProductFilters::resolveRoundKopecks(true, $this->agencyId) ? 'Y' : 'N';
-        $this->statisticsService->saveAgencyModalSettings($this->queryData, $this->agencyId, $this->originalQueryData);
 
         $this->originalQueryData = null;
         $this->originalRoundKopecks = null;

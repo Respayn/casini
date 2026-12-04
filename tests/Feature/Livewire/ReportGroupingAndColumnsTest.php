@@ -266,4 +266,46 @@ class ReportGroupingAndColumnsTest extends TestCase
         $this->assertSame('N', $saved['treatMissingPlanAsUnmet'] ?? null);
         $this->assertSame('N', $tab1Next->treatMissingPlanAsUnmet);
     }
+
+    public function test_statistics_rebuilds_columns_on_db_detail_level_and_keeps_agency_grouping(): void
+    {
+        if (! Schema::hasTable('statistics_report_agency_settings')) {
+            Schema::create('statistics_report_agency_settings', function (Blueprint $table) {
+                $table->id();
+                $table->unsignedBigInteger('agency_id')->unique();
+                $table->json('settings');
+                $table->timestamps();
+            });
+        }
+
+        $statisticsService = app(\App\Services\Statistics\StatisticsService::class);
+        $agencyViewService = app(AgencyReportViewSettingsService::class);
+
+        // Вторая вкладка сохранила BY_MONTH в statistics_report_agency_settings и 'none' ранее.
+        $tab2 = \App\Data\Statistics\StatisticsReportQueryData::create(
+            \App\Domain\Statistics\Enums\StatisticsReportDetailLevel::BY_MONTH,
+        );
+        $tab2->grouping = ChannelReportGrouping::NONE;
+        $statisticsService->saveAgencyModalSettings($tab2, 89);
+
+        // В Отчётах включили общую группировку 'clients' для агентства 89.
+        $agencyViewService->save(grouping: 'clients', roundKopecks: false, agencyId: 89);
+        $agencyViewService->syncSessionFromAgency(89);
+
+        // Первая вкладка открыта с BY_WEEK и меняет только округление;
+        // после saveAgencyModalSettings detailLevel становится BY_MONTH, а общая группировка остаётся 'clients'.
+        $tab1Orig = \App\Data\Statistics\StatisticsReportQueryData::create(
+            \App\Domain\Statistics\Enums\StatisticsReportDetailLevel::BY_WEEK,
+        );
+        $tab1Orig->grouping = ChannelReportGrouping::CLIENTS;
+        $tab1Next = clone $tab1Orig;
+
+        $statisticsService->saveAgencyModalSettings($tab1Next, 89, $tab1Orig);
+        $this->assertSame(\App\Domain\Statistics\Enums\StatisticsReportDetailLevel::BY_MONTH, $tab1Next->detailLevel);
+
+        $resolvedGrouping = ChannelReportGrouping::from(
+            \App\Support\SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, 89),
+        );
+        $this->assertSame(ChannelReportGrouping::CLIENTS, $resolvedGrouping);
+    }
 }
