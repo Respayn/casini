@@ -55,7 +55,6 @@ class YandexMetrikaUtmGoalsTest extends TestCase
             Carbon::parse('2026-10-01'),
             Carbon::parse('2026-10-31'),
             [111],
-            YandexMetrikaIntegrationSettingsData::GOALS_METRIC_TARGET_VISITS,
             'source',
             'yandex_sa',
             null,
@@ -67,6 +66,7 @@ class YandexMetrikaUtmGoalsTest extends TestCase
             'ym:s:goal,ym:s:<attribution>UTMSource,ym:s:<attribution>UTMCampaign,ym:s:date',
             $captured['dimensions']
         );
+        $this->assertSame('ym:s:goal111reaches', $captured['metrics']);
         $this->assertStringContainsString("ym:s:<attribution>UTMSource=@'yandex_sa'", (string) $captured['filters']);
 
         $this->assertSame([

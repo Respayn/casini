@@ -49,13 +49,12 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
             Carbon::parse('2026-08-18'),
             Carbon::parse('2026-08-18'),
             [111, 222],
-            YandexMetrikaIntegrationSettingsData::GOALS_METRIC_TARGET_VISITS,
             null,
             YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
             'automatic'
         );
 
-        $this->assertSame('ym:s:goal111visits,ym:s:goal222visits', $captured['metrics']);
+        $this->assertSame('ym:s:goal111reaches,ym:s:goal222reaches', $captured['metrics']);
         $this->assertSame('ym:s:goal,ym:s:date', $captured['dimensions']);
         $this->assertStringContainsString('ym:s:<attribution>DirectClickOrder!n', (string) $captured['filters']);
 
@@ -106,7 +105,6 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
             Carbon::parse('2026-07-01'),
             Carbon::parse('2026-08-18'),
             [333],
-            YandexMetrikaIntegrationSettingsData::GOALS_METRIC_GOAL_REACHES
         );
 
         $this->assertCount(2, $captured);
@@ -164,12 +162,12 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
             Carbon::parse('2026-10-01'),
             Carbon::parse('2026-10-15'),
             [111],
-            YandexMetrikaIntegrationSettingsData::GOALS_METRIC_TARGET_VISITS,
             null,
             YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
             'automatic'
         );
 
+        $this->assertSame('ym:s:goal111reaches', $captured['metrics']);
         $this->assertSame('ym:s:goal,ym:s:<attribution>DirectClickOrder', $captured['dimensions']);
         $this->assertStringContainsString('ym:s:<attribution>DirectClickOrder!n', (string) $captured['filters']);
         $this->assertCount(2, $rows);

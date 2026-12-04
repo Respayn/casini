@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Contracts\YandexMetrikaClientInterface;
+use App\Factories\YandexMetrikaClientFactory;
 use App\Models\Integration;
 use App\Models\IntegrationProject;
 use App\Models\Project;
@@ -16,6 +18,7 @@ use Database\Seeders\IntegrationSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Carbon;
 use PHPUnit\Framework\Attributes\Test;
+use Src\Domain\YandexMetrika\YandexMetrikaFiltersBuilder;
 use Src\Domain\YandexMetrika\YandexMetrikaRepositoryInterface;
 use Src\Infrastructure\Persistence\Eloquent\EloquentYandexMetrikaRepository;
 use Tests\TestCase;
@@ -64,20 +67,21 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
     public function test_sync_report_writes_selected_goals_including_zeros(): void
     {
         $project = Project::factory()->create();
-        $metrikaService = $this->createMock(YandexMetrikaService::class);
-        $metrikaService->expects($this->once())->method('setupClientFromSettings');
-        $metrikaService->expects($this->once())
-            ->method('fetchSearchEnginesGoalsStats')
-            ->willReturn([
-                ['search_engine' => 'yandex', 'month' => '2026-08-01', 'goal_id' => 111, 'value' => 8],
-                ['search_engine' => 'yandex', 'month' => '2026-08-01', 'goal_id' => 222, 'value' => 0],
-            ]);
-        $metrikaService->expects($this->once())
-            ->method('listGoalOptions')
-            ->willReturn([
+        $client = $this->createMock(YandexMetrikaClientInterface::class);
+        $client->expects($this->once())->method('getVisitsReport')
+            ->with($this->callback(fn (array $params): bool => $params['metrics'] === 'ym:s:goal111reaches,ym:s:goal222reaches'))
+            ->willReturn(['data' => [[
+                'dimensions' => [['id' => 'yandex', 'name' => 'Yandex'], ['name' => '2026-08-01']],
+                'metrics' => [8, 0],
+            ]]]);
+        $client->expects($this->once())->method('getGoals')
+            ->willReturn(['goals' => [
                 ['id' => 111, 'name' => 'Заявка'],
                 ['id' => 222, 'name' => 'Звонок'],
-            ]);
+            ]]);
+        $factory = $this->createStub(YandexMetrikaClientFactory::class);
+        $factory->method('create')->willReturn($client);
+        $metrikaService = new YandexMetrikaService($factory, new YandexMetrikaFiltersBuilder, app(AgencyRepository::class));
 
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,

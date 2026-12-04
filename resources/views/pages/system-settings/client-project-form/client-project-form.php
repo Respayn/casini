@@ -1003,9 +1003,7 @@ class extends Component
                 }
 
                 $projectIntegrationData->settings['goals'] = $goals;
-                $projectIntegrationData->settings['goals_metric'] = YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric(
-                    $projectIntegrationData->settings['goals_metric'] ?? null
-                );
+                $projectIntegrationData->settings['goals_metric'] = YandexMetrikaIntegrationSettingsData::GOALS_METRIC_GOAL_REACHES;
             }
 
             if ($reports['goals_utm'] ?? false) {

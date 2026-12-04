@@ -151,7 +151,6 @@ class YandexMetrikaReportsSync
         $dataMode = (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE);
         $attributionModel = (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL);
         $goalIds = YandexMetrikaIntegrationSettingsData::normalizeGoalIds($settings['goals'] ?? []);
-        $goalsMetric = YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($settings['goals_metric'] ?? null);
         $visitsMetric = YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settings['visits_metric'] ?? null);
 
         $this->metrikaService->setupClientFromSettings($settings);
@@ -163,14 +162,14 @@ class YandexMetrikaReportsSync
                 $from,
                 $to,
                 $this->metrikaService->fetchSearchEnginesGoalsStats(
-                    $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
+                    $from, $to, $goalIds, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
                 ),
             ),
-            self::GOALS_UTM => $this->saveUtmGoals($projectId, $settings, $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone),
+            self::GOALS_UTM => $this->saveUtmGoals($projectId, $settings, $from, $to, $goalIds, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone),
             self::GOALS_CONVERSIONS => $this->repository->upsertGoalConversions(
                 $projectId,
                 $this->mapGoalRows($this->metrikaService->fetchConversionsGoalsStats(
-                    $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
+                    $from, $to, $goalIds, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
                 )),
             ),
             self::GOALS_DIRECT_SUMMARY => $this->saveDirectSummaryGoals(
@@ -178,7 +177,6 @@ class YandexMetrikaReportsSync
                 $from,
                 $to,
                 $goalIds,
-                $goalsMetric,
                 $filters,
                 $dataMode,
                 $attributionModel,
@@ -322,7 +320,6 @@ class YandexMetrikaReportsSync
         Carbon $from,
         Carbon $to,
         array $goalIds,
-        string $goalsMetric,
         ?array $filters,
         string $dataMode,
         string $attributionModel,
@@ -333,7 +330,7 @@ class YandexMetrikaReportsSync
         $utmValue = trim((string) ($settings['utm_'.$utmFilterMode] ?? ''));
 
         $rows = $this->metrikaService->fetchUtmGoalsStats(
-            $from, $to, $goalIds, $goalsMetric, $utmFilterMode, $utmValue, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
+            $from, $to, $goalIds, $utmFilterMode, $utmValue, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
         );
 
         $dbRows = [];
@@ -517,7 +514,6 @@ class YandexMetrikaReportsSync
         Carbon $from,
         Carbon $to,
         array $goalIds,
-        string $goalsMetric,
         ?array $filters,
         string $dataMode,
         string $attributionModel,
@@ -526,7 +522,7 @@ class YandexMetrikaReportsSync
     ): void {
         // Сначала оба ответа Метрики. Ошибка API не должна стирать уже сохранённые цифры.
         $summaryRows = $this->mapGoalRows($this->metrikaService->fetchDirectSummaryGoalsStats(
-            $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
+            $from, $to, $goalIds, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
         ));
         $campaignRows = array_map(
             fn (array $row) => [
@@ -537,7 +533,7 @@ class YandexMetrikaReportsSync
                 'conversions' => $row['value'],
             ],
             $this->metrikaService->fetchDirectSummaryGoalsByCampaignStats(
-                $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
+                $from, $to, $goalIds, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
             ),
         );
 

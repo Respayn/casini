@@ -85,7 +85,7 @@ class YandexMetrikaModalTest extends TestCase
             ->assertSee('Из отчёта UTM-метки')
             ->assertSee('Из отчёта Директ, сводка')
             ->assertSee('Выберите цели, по которым хотите получать статистику')
-            ->assertSee('По какому параметру рассчитываем достижение целей?')
+            ->assertDontSee('По какому параметру рассчитываем достижение целей?')
             ->assertSee('Проверить работу интеграции');
     }
 
@@ -122,7 +122,7 @@ class YandexMetrikaModalTest extends TestCase
                 ],
                 'goals_count_source' => 'direct_summary',
                 'goals' => [111, 222],
-                'goals_metric' => 'goal_reaches',
+                'goals_metric' => 'target_visits',
             ])
             ->assertSet("integrationSettings.{$integration->id}.isEnabled", true)
             ->assertSet("integrationSettings.{$integration->id}.settings.counter_id", 12345678)

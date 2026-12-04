@@ -53,13 +53,12 @@ class YandexMetrikaSearchEnginesGoalsTest extends TestCase
             Carbon::parse('2026-08-18'),
             Carbon::parse('2026-08-18'),
             [111, 222],
-            YandexMetrikaIntegrationSettingsData::GOALS_METRIC_TARGET_VISITS,
             null,
             YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
             'automatic'
         );
 
-        $this->assertSame('ym:s:goal111visits,ym:s:goal222visits', $captured['metrics']);
+        $this->assertSame('ym:s:goal111reaches,ym:s:goal222reaches', $captured['metrics']);
         $this->assertSame('ym:s:<attribution>SearchEngineRoot,ym:s:date', $captured['dimensions']);
         $this->assertSame('automatic', $captured['attribution']);
         $this->assertStringContainsString("ym:s:<attribution>TrafficSource=='organic'", (string) $captured['filters']);
@@ -117,7 +116,6 @@ class YandexMetrikaSearchEnginesGoalsTest extends TestCase
             Carbon::parse('2026-07-01'),
             Carbon::parse('2026-08-18'),
             [333],
-            YandexMetrikaIntegrationSettingsData::GOALS_METRIC_GOAL_REACHES
         );
 
         $this->assertCount(2, $captured);
@@ -135,15 +133,17 @@ class YandexMetrikaSearchEnginesGoalsTest extends TestCase
     }
 
     #[Test]
-    public function test_count_for_date_sums_all_engines(): void
+    public function test_count_for_date_uses_reaches_with_legacy_settings(): void
     {
         $client = Mockery::mock(YandexMetrikaClientInterface::class);
-        $client->shouldReceive('getVisitsReport')->once()->andReturn([
-            'data' => [
-                ['dimensions' => [['name' => 'Yandex']], 'metrics' => [7]],
-                ['dimensions' => [['name' => 'Google']], 'metrics' => [2]],
-            ],
-        ]);
+        $client->shouldReceive('getVisitsReport')->once()
+            ->with(Mockery::on(fn (array $params) => $params['metrics'] === 'ym:s:goal111reaches'))
+            ->andReturn([
+                'data' => [
+                    ['dimensions' => [['name' => 'Yandex']], 'metrics' => [7]],
+                    ['dimensions' => [['name' => 'Google']], 'metrics' => [2]],
+                ],
+            ]);
 
         $count = $this->makeService($client)->countSearchEnginesGoalsForDate([
             'oauth_token' => 'token',

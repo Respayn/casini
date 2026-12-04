@@ -49,7 +49,6 @@ class YandexMetrikaReportsSyncTest extends TestCase
                 $this->anything(),
                 $this->anything(),
                 $this->anything(),
-                $this->anything(),
                 $expectedTimezone,
                 $counterTimezone,
             )

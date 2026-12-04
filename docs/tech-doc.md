@@ -450,7 +450,7 @@ Legacy `account_id` (раньше ошибочно писался `client_id` OA
 | `filters.geo` | география | `null` |
 | `reports.*` | какие отчёты подтягивать | все `false` |
 | `goals` | ID выбранных целей счётчика | `[]` |
-| `goals_metric` | `target_visits` (Целевые визиты) или `goal_reaches` (Достижения цели) | `target_visits` |
+| `goals_metric` | При сохранении записывается `goal_reaches` (Достижения цели). Съём всегда использует достижения, в том числе при старом `target_visits`. История обновляется при повторном съёме периода. | `goal_reaches` |
 | `search_engines_all` | режим «Все поисковые системы» для отчёта «Переходы» | `true` |
 | `search_engines` | root-ID выбранных ПС (`yandex`, `google`…) при `search_engines_all=false` | `[]` |
 | `search_queries_minus` | минус-фразы для отчёта «Поисковые запросы» (каждая с новой строки) | `''` |
@@ -463,7 +463,7 @@ Legacy `account_id` (раньше ошибочно писался `client_id` OA
 | `context_ad` | `goals_utm`, `goals_conversions`, `goals_direct_summary` |
 | `seo_promotion` | `goals_search_engines`, `visits_search_engines`, `visits_search_queries`, `visits_geo` |
 
-Дополнительно для контекста: `goals_count_source` = `utm` (по умолчанию) или `direct_summary`. Это источник числа целей в «Общей статистике» и «Статистике по обращениям»: UTM раскладывается по `utm_campaign` = `campaign_id` Директа; «Директ, сводка» - из `yandex_metrika_goal_direct_campaigns` (стыковка сначала по номеру кампании, затем по точному названию; несовпавшее в общей статистике - строка «Без кампании»). Если разреза по кампаниям нет, а месячная сводка есть, итог общей статистики берётся из сводки без разреза. Старые проекты без ключа: если был включён только `goals_direct_summary`, источник `direct_summary`, иначе `utm`. Для любого пакета целей нужны выбранные `goals` и `goals_metric`.
+Дополнительно для контекста: `goals_count_source` = `utm` (по умолчанию) или `direct_summary`. Это источник числа целей в «Общей статистике» и «Статистике по обращениям»: UTM раскладывается по `utm_campaign` = `campaign_id` Директа; «Директ, сводка» - из `yandex_metrika_goal_direct_campaigns` (стыковка сначала по номеру кампании, затем по точному названию; несовпавшее в общей статистике - строка «Без кампании»). Если разреза по кампаниям нет, а месячная сводка есть, итог общей статистики берётся из сводки без разреза. Старые проекты без ключа: если был включён только `goals_direct_summary`, источник `direct_summary`, иначе `utm`. Для любого пакета целей нужны выбранные `goals`.
 
 ### Фильтры в запросах к API (этап 2)
 
@@ -504,7 +504,7 @@ Callibri отдаёт каждое обращение с временем в UTC
 Поля этапа 3 вставляются сразу после первого отчёта, остальные шесть отчётов идут ниже. Чекбоксы отчётов справа от названия.
 
 1. «Выберите цели, по которым хотите получать статистику» — чекбоксы `{название} (№{номер})` в рамке, видно 4 строки, остальные за скроллом. Список грузит Livewire `loadYandexMetrikaGoals()` (`GET management/v1/counter/{id}/goals`).
-2. «По какому параметру рассчитываем достижение целей?» — `target_visits` (Целевые визиты, по умолчанию) или `goal_reaches` (Достижения цели).
+2. Цели считаются по метрике «Достижения цели».
 3. Ссылка «Проверить работу интеграции» (без стрелки и без кнопки «Проверить») открывает поля: дата (`ДД.ММ.ГГ`) и disabled «Количество достижений цели». Запрос уходит при выборе даты. Livewire: `testYandexMetrikaGoalsSearchEnginesIntegration()`.
 
 Сохранить без выбранных целей нельзя (`canSave` + серверная проверка в `setIntegrationSettings`).
@@ -515,7 +515,7 @@ Callibri отдаёт каждое обращение с временем в UTC
 
 - группировка: `ym:s:<attribution>SearchEngineRoot,ym:s:date` (по дням; длинный период режется по календарным месяцам);
 - фильтр источника: `ym:s:<attribution>TrafficSource=='organic'`;
-- метрики: `ym:s:goal{ID}visits` или `ym:s:goal{ID}reaches` по выбранным целям;
+- метрики: `ym:s:goal{ID}reaches` по выбранным целям;
 - фильтры этапа 2, timezone и `attribution` — как обычно.
 
 Названия ПС нормализуются в `yandex` / `google` / `other` (enum [`YandexMetrikaSearchEngine`](app/Enums/YandexMetrikaSearchEngine.php)). Проверка за день суммирует все строки.
@@ -553,7 +553,7 @@ Callibri отдаёт каждое обращение с временем в UTC
 При включённом `goals_utm` блок обёрнут рамкой (`border-primary/30`) с полями:
 
 1. «Выберите цели…» — общий список с `goals_search_engines`.
-2. «По какому параметру…» — `target_visits` / `goal_reaches`.
+2. Цели считаются по метрике «Достижения цели».
 3. «С каких UTM-меток…» — выпадающий список: `source` (default), `medium`, `campaign`.
 4. Условное текстовое поле «Какие цели забираем с меткой UTM_*?» с тултипом.
 5. «Проверить работу интеграции» — по шаблону Callibri. Livewire: `testYandexMetrikaGoalsUtmIntegration()`.
@@ -567,7 +567,7 @@ Callibri отдаёт каждое обращение с временем в UTC
 - как отчёт [«Метки UTM»](https://yandex.ru/support/metrica/ru/reports/tags-utm.html) / preset `tags_u_t_m`;
 - группировка всегда: `ym:s:<attribution>UTMSource,ym:s:<attribution>UTMCampaign,ym:s:date` — в строку БД пишутся оба поля (`utm_source` и `utm_campaign`);
 - фильтр UTM (`utm_filter_mode` / значение) строит [`YandexMetrikaUtmFilterBuilder`](src/Domain/YandexMetrika/YandexMetrikaUtmFilterBuilder.php) и отсекает лишние визиты, но не затирает второе поле: пустое поле → «не пусто» на измерении фильтра, значения через запятую → OR с `=@` / `=*`;
-- метрики: `ym:s:goal{ID}visits` / `ym:s:goal{ID}reaches`;
+- метрики: `ym:s:goal{ID}reaches`;
 - фильтры этапа 2, timezone, attribution — как обычно.
 
 ### Ночной съём
@@ -592,7 +592,7 @@ Callibri отдаёт каждое обращение с временем в UTC
 При включённом `goals_conversions` блок обёрнут рамкой (`border-primary/30`) с полями:
 
 1. «Выберите цели…» — общий список с `goals_search_engines` и `goals_utm`.
-2. «По какому параметру…» — `target_visits` / `goal_reaches`.
+2. Цели считаются по метрике «Достижения цели».
 3. «Проверить работу интеграции» — по шаблону Callibri. Livewire: `testYandexMetrikaGoalsConversionsIntegration()`.
 
 Сохранить без целей нельзя (`canSave` + серверная валидация).
@@ -602,7 +602,7 @@ Callibri отдаёт каждое обращение с временем в UTC
 [`YandexMetrikaService::fetchConversionsGoalsStats()`](app/Services/YandexMetrikaService.php):
 
 - группировка: `ym:s:goal` (один месяц) или `ym:s:goal,ym:s:month` (несколько месяцев) — как preset `conversion` ([отчёт «Конверсии»](https://yandex.ru/support/metrica/ru/reports/conversion.html));
-- метрики: `ym:s:goal{ID}visits` / `ym:s:goal{ID}reaches` по выбранным целям («Целевые визиты» / «Достижения цели»);
+- метрики: `ym:s:goal{ID}reaches` по выбранным целям;
 - атрибуция на итог цели не влияет (проверено: automatic/lastsign/last/first дают одно число);
 - в ответе оставляем только строки с `dimensions[0].id` из выбранных целей;
 - имя цели из `dimensions[0].name`;
@@ -632,7 +632,7 @@ Callibri отдаёт каждое обращение с временем в UTC
 При включённом `goals_direct_summary` блок обёрнут рамкой (`border-primary/30`) с полями:
 
 1. «Выберите цели…» — общий список.
-2. «По какому параметру…» — `target_visits` / `goal_reaches`.
+2. Цели считаются по метрике «Достижения цели».
 3. «Проверить работу интеграции» — по шаблону Callibri. Livewire: `testYandexMetrikaGoalsDirectSummaryIntegration()`.
 
 Сохранить без целей нельзя (`canSave` + серверная валидация `$needsGoals`).
@@ -642,7 +642,7 @@ Callibri отдаёт каждое обращение с временем в UTC
 [`YandexMetrikaService::fetchDirectSummaryGoalsStats()`](app/Services/YandexMetrikaService.php):
 
 - группировка: `ym:s:goal,ym:s:date` (по дням; длинный период режется по календарным месяцам);
-- метрики: `ym:s:goal{ID}visits` / `ym:s:goal{ID}reaches` по выбранным целям;
+- метрики: `ym:s:goal{ID}reaches` по выбранным целям;
 - сегмент как у отчёта [«Директ, сводка»](https://yandex.ru/support/metrica/ru/sources/direct-summary.html) / preset `sources_direct_summary`: фильтр `ym:s:<attribution>DirectClickOrder!n` (учтенный клик Директа / yclid), не `AdvEngine`;
 - в ответе оставляем только строки с `dimensions[0].id` из выбранных целей (API в разрезе `ym:s:goal` может отдать чужие цели);
 - имя цели из `dimensions[0].name`;

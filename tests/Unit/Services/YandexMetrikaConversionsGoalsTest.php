@@ -53,13 +53,12 @@ class YandexMetrikaConversionsGoalsTest extends TestCase
             Carbon::parse('2026-08-18'),
             Carbon::parse('2026-08-18'),
             [111, 222],
-            YandexMetrikaIntegrationSettingsData::GOALS_METRIC_TARGET_VISITS,
             null,
             YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
             'automatic'
         );
 
-        $this->assertSame('ym:s:goal111visits,ym:s:goal222visits', $captured['metrics']);
+        $this->assertSame('ym:s:goal111reaches,ym:s:goal222reaches', $captured['metrics']);
         $this->assertSame('ym:s:goal', $captured['dimensions']);
         $this->assertSame('automatic', $captured['attribution']);
         $this->assertStringContainsString("ym:s:isRobot=='No'", (string) $captured['filters']);
@@ -105,7 +104,6 @@ class YandexMetrikaConversionsGoalsTest extends TestCase
             Carbon::parse('2026-07-01'),
             Carbon::parse('2026-08-18'),
             [333],
-            YandexMetrikaIntegrationSettingsData::GOALS_METRIC_GOAL_REACHES
         );
 
         $this->assertSame('ym:s:goal333reaches', $captured['metrics']);

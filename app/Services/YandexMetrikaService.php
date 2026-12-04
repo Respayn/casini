@@ -258,7 +258,6 @@ class YandexMetrikaService
             $date,
             $date,
             YandexMetrikaIntegrationSettingsData::normalizeGoalIds($settings['goals'] ?? []),
-            YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($settings['goals_metric'] ?? null),
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
@@ -278,7 +277,6 @@ class YandexMetrikaService
         Carbon $dateFrom,
         Carbon $dateTo,
         array $goalIds,
-        string $goalsMetric = YandexMetrikaIntegrationSettingsData::DEFAULT_GOALS_METRIC,
         ?array $filters = null,
         string $dataMode = YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
         string $attributionModel = YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL,
@@ -294,11 +292,8 @@ class YandexMetrikaService
             throw new \InvalidArgumentException('Выберите хотя бы одну цель');
         }
 
-        $metricName = YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($goalsMetric) === YandexMetrikaIntegrationSettingsData::GOALS_METRIC_GOAL_REACHES
-            ? 'reaches'
-            : 'visits';
         $metrics = implode(',', array_map(
-            fn (int $id) => 'ym:s:goal'.$id.$metricName,
+            fn (int $id) => 'ym:s:goal'.$id.'reaches',
             $normalizedGoalIds
         ));
 
@@ -692,7 +687,6 @@ class YandexMetrikaService
             $date,
             $date,
             YandexMetrikaIntegrationSettingsData::normalizeGoalIds($settings['goals'] ?? []),
-            YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($settings['goals_metric'] ?? null),
             YandexMetrikaIntegrationSettingsData::normalizeUtmFilterMode($settings['utm_filter_mode'] ?? null),
             $this->activeUtmValue($settings),
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
@@ -714,7 +708,6 @@ class YandexMetrikaService
         Carbon $dateFrom,
         Carbon $dateTo,
         array $goalIds,
-        string $goalsMetric = YandexMetrikaIntegrationSettingsData::DEFAULT_GOALS_METRIC,
         string $utmFilterMode = YandexMetrikaIntegrationSettingsData::DEFAULT_UTM_FILTER_MODE,
         string $utmValue = '',
         ?array $filters = null,
@@ -732,11 +725,8 @@ class YandexMetrikaService
             throw new \InvalidArgumentException('Выберите хотя бы одну цель');
         }
 
-        $metricName = YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($goalsMetric) === YandexMetrikaIntegrationSettingsData::GOALS_METRIC_GOAL_REACHES
-            ? 'reaches'
-            : 'visits';
         $metrics = implode(',', array_map(
-            fn (int $id) => 'ym:s:goal'.$id.$metricName,
+            fn (int $id) => 'ym:s:goal'.$id.'reaches',
             $normalizedGoalIds
         ));
 
@@ -1218,7 +1208,6 @@ class YandexMetrikaService
             $date,
             $date,
             YandexMetrikaIntegrationSettingsData::normalizeGoalIds($settings['goals'] ?? []),
-            YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($settings['goals_metric'] ?? null),
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
@@ -1238,7 +1227,6 @@ class YandexMetrikaService
         Carbon $dateFrom,
         Carbon $dateTo,
         array $goalIds,
-        string $goalsMetric = YandexMetrikaIntegrationSettingsData::DEFAULT_GOALS_METRIC,
         ?array $filters = null,
         string $dataMode = YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
         string $attributionModel = YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL,
@@ -1254,11 +1242,8 @@ class YandexMetrikaService
             throw new \InvalidArgumentException('Выберите хотя бы одну цель');
         }
 
-        $metricName = YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($goalsMetric) === YandexMetrikaIntegrationSettingsData::GOALS_METRIC_GOAL_REACHES
-            ? 'reaches'
-            : 'visits';
         $metrics = implode(',', array_map(
-            fn (int $id) => 'ym:s:goal'.$id.$metricName,
+            fn (int $id) => 'ym:s:goal'.$id.'reaches',
             $normalizedGoalIds
         ));
 
@@ -1350,7 +1335,6 @@ class YandexMetrikaService
             $date,
             $date,
             YandexMetrikaIntegrationSettingsData::normalizeGoalIds($settings['goals'] ?? []),
-            YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($settings['goals_metric'] ?? null),
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
@@ -1372,7 +1356,6 @@ class YandexMetrikaService
         Carbon $dateFrom,
         Carbon $dateTo,
         array $goalIds,
-        string $goalsMetric = YandexMetrikaIntegrationSettingsData::DEFAULT_GOALS_METRIC,
         ?array $filters = null,
         string $dataMode = YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
         string $attributionModel = YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL,
@@ -1388,11 +1371,8 @@ class YandexMetrikaService
             throw new \InvalidArgumentException('Выберите хотя бы одну цель');
         }
 
-        $metricName = YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($goalsMetric) === YandexMetrikaIntegrationSettingsData::GOALS_METRIC_GOAL_REACHES
-            ? 'reaches'
-            : 'visits';
         $metrics = implode(',', array_map(
-            fn (int $id) => 'ym:s:goal'.$id.$metricName,
+            fn (int $id) => 'ym:s:goal'.$id.'reaches',
             $normalizedGoalIds
         ));
 
@@ -1495,7 +1475,6 @@ class YandexMetrikaService
         Carbon $dateFrom,
         Carbon $dateTo,
         array $goalIds,
-        string $goalsMetric = YandexMetrikaIntegrationSettingsData::DEFAULT_GOALS_METRIC,
         ?array $filters = null,
         string $dataMode = YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
         string $attributionModel = YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL,
@@ -1511,11 +1490,8 @@ class YandexMetrikaService
             throw new \InvalidArgumentException('Выберите хотя бы одну цель');
         }
 
-        $metricName = YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($goalsMetric) === YandexMetrikaIntegrationSettingsData::GOALS_METRIC_GOAL_REACHES
-            ? 'reaches'
-            : 'visits';
         $metrics = implode(',', array_map(
-            fn (int $id) => 'ym:s:goal'.$id.$metricName,
+            fn (int $id) => 'ym:s:goal'.$id.'reaches',
             $normalizedGoalIds
         ));
 
