@@ -137,7 +137,12 @@
                 <div class="mt-20 flex flex-col items-center gap-4">
                     <span class="text-caption-text">Нет клиенто-проектов для планирования</span>
                     <div>
-                        <x-button.button icon="icons.plus" label="Добавить клиенто-проект" variant="primary" />
+                        <x-button.button
+                            href="{{ route('system-settings.clients-and-projects.projects.manage') }}"
+                            icon="icons.plus"
+                            label="Добавить клиенто-проект"
+                            variant="primary"
+                        />
                     </div>
                 </div>
             @else

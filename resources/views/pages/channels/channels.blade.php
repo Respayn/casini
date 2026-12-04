@@ -102,6 +102,7 @@
                 <span class="text-caption-text">Нет клиенто-проектов для отображения каналов</span>
                 <div>
                     <x-button.button
+                        href="{{ route('system-settings.clients-and-projects.projects.manage') }}"
                         icon="icons.plus"
                         label="Добавить клиенто-проект"
                         variant="primary"
