@@ -225,7 +225,7 @@
                             <x-form.select
                                 wire:model="groupingDraft"
                                 :options="[
-                                    ['label' => 'Без группировки', 'value' => 'none'],
+                                    ['label' => 'Без группировки', 'value' => 'none', 'isDefault' => true],
                                     ['label' => 'По клиентам', 'value' => 'clients'],
                                     ['label' => 'По типу клиенто-проекта', 'value' => 'project_type'],
                                 ]"

@@ -8,7 +8,7 @@
                         <x-form.select
                             wire:model="grouping"
                             :options="[
-                                ['label' => 'Без группировки', 'value' => 'none'],
+                                ['label' => 'Без группировки', 'value' => 'none', 'isDefault' => true],
                                 ['label' => 'По клиентам', 'value' => 'clients'],
                                 ['label' => 'По типу клиенто-проекта', 'value' => 'project_type'],
                             ]"
@@ -22,7 +22,7 @@
                         <x-form.select
                             wire:model="roundKopecks"
                             :options="[
-                                ['label' => 'Да', 'value' => 'Y'],
+                                ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
                                 ['label' => 'Нет', 'value' => 'N'],
                             ]"
                         />

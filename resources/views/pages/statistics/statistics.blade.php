@@ -349,7 +349,7 @@
                                 wire:model="queryData.highlightUnmetKpi"
                                 :options="[
                                     ['label' => 'Да', 'value' => 'Y'],
-                                    ['label' => 'Нет', 'value' => 'N'],
+                                    ['label' => 'Нет', 'value' => 'N', 'isDefault' => true],
                                 ]"
                             />
                         </div>
@@ -361,7 +361,7 @@
                             <x-form.select
                                 wire:model="queryData.accumulateData"
                                 :options="[
-                                    ['label' => 'Да', 'value' => 'Y'],
+                                    ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
                                     ['label' => 'Нет', 'value' => 'N'],
                                 ]"
                             />
@@ -371,11 +371,14 @@
                     <x-form.form-field>
                         <x-form.form-label>Детализация</x-form.form-label>
                         <div>
-                            <x-form.select :options="[
-        ['label' => 'По дням', 'value' => 'by_day'],
-        ['label' => 'По неделям', 'value' => 'by_week'],
-        ['label' => 'По месяцам', 'value' => 'by_month']
-    ]"                            wire:model="queryData.detailLevel"></x-form.select>
+                            <x-form.select
+                                wire:model="queryData.detailLevel"
+                                :options="[
+                                    ['label' => 'По дням', 'value' => 'by_day'],
+                                    ['label' => 'По неделям', 'value' => 'by_week', 'isDefault' => true],
+                                    ['label' => 'По месяцам', 'value' => 'by_month'],
+                                ]"
+                            />
                         </div>
                     </x-form.form-field>
 
@@ -385,7 +388,7 @@
                             <x-form.select
                                 wire:model="queryData.grouping"
                                 :options="[
-                                    ['label' => 'Без группировки', 'value' => 'none'],
+                                    ['label' => 'Без группировки', 'value' => 'none', 'isDefault' => true],
                                     ['label' => 'По клиентам', 'value' => 'clients'],
                                     ['label' => 'По типу клиенто-проекта', 'value' => 'project_type'],
                                 ]"
@@ -399,7 +402,7 @@
                             <x-form.select
                                 wire:model="roundKopecks"
                                 :options="[
-                                    ['label' => 'Да', 'value' => 'Y'],
+                                    ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
                                     ['label' => 'Нет', 'value' => 'N'],
                                 ]"
                             />
@@ -414,7 +417,7 @@
                             <x-form.select
                                 wire:model="queryData.treatMissingPlanAsUnmet"
                                 :options="[
-                                    ['label' => 'Да', 'value' => 'Y'],
+                                    ['label' => 'Да', 'value' => 'Y', 'isDefault' => true],
                                     ['label' => 'Нет', 'value' => 'N'],
                                 ]"
                             />
