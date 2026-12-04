@@ -41,6 +41,8 @@ class extends Component
 
     public ?int $agencyId = null;
 
+    public ?string $originalRoundKopecks = null;
+
     private ChannelReportServiceInterface $channelReportService;
 
     private AgencyReportViewSettingsService $agencyReportViewSettings;
@@ -85,7 +87,7 @@ class extends Component
         $this->queryData->showInactive = SharedProductFilters::resolveShowInactive($this->queryData->showInactive);
         $this->queryData->includeVat = SharedProductFilters::resolveIncludeVat($this->queryData->includeVat);
         $this->queryData->grouping = ChannelReportGrouping::from(
-            SharedProductFilters::resolveGrouping($this->queryData->grouping->value),
+            SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId),
         );
     }
 
@@ -147,6 +149,7 @@ class extends Component
     public function saveSettingsSnapshot()
     {
         $this->originalQueryData = clone $this->queryData;
+        $this->originalRoundKopecks = SharedProductFilters::roundKopecks($this->agencyId) ? 'Y' : 'N';
     }
 
     /**
@@ -158,6 +161,7 @@ class extends Component
             $this->queryData = clone $this->originalQueryData;
             $this->originalQueryData = null;
         }
+        $this->originalRoundKopecks = null;
     }
 
     /**
@@ -166,6 +170,7 @@ class extends Component
     public function applySettingsSnapshot()
     {
         $this->originalQueryData = null;
+        $this->originalRoundKopecks = null;
         $this->persistUserSettings();
         unset($this->reportData, $this->visibleColumns);
     }
@@ -301,17 +306,28 @@ class extends Component
             return;
         }
 
-        $round = $roundKopecks !== 'N';
-        SharedProductFilters::rememberGrouping((string) $grouping, $this->agencyId);
-        SharedProductFilters::rememberRoundKopecks($round, $this->agencyId);
+        $normalizedGrouping = SharedProductFilters::normalizeGrouping((string) $grouping);
+        $normalizedRound = $roundKopecks === 'N' ? 'N' : 'Y';
+        $round = $normalizedRound !== 'N';
+
+        $openedGrouping = $this->originalQueryData?->grouping->value ?? $this->queryData->grouping->value;
+        $openedRound = $this->originalRoundKopecks ?? (SharedProductFilters::roundKopecks($this->agencyId) ? 'Y' : 'N');
+
+        $groupingChanged = $this->originalQueryData === null || $normalizedGrouping !== $openedGrouping;
+        $roundChanged = $this->originalRoundKopecks === null || $normalizedRound !== $openedRound;
+
         $this->agencyReportViewSettings->save(
-            grouping: (string) $grouping,
-            roundKopecks: $round,
+            grouping: $groupingChanged ? $normalizedGrouping : null,
+            roundKopecks: $roundChanged ? $round : null,
             agencyId: $this->agencyId,
         );
+        $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
+
         $this->queryData->grouping = ChannelReportGrouping::from(
-            SharedProductFilters::normalizeGrouping((string) $grouping),
+            SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId),
         );
+        $this->originalQueryData = null;
+        $this->originalRoundKopecks = null;
         $this->persistUserSettings();
         unset($this->reportData, $this->visibleColumns);
     }

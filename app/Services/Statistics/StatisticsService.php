@@ -100,6 +100,8 @@ class StatisticsService
             : null;
 
         if ($agencySettings === null) {
+            $query->grouping = ChannelReportGrouping::NONE;
+
             return $query;
         }
 

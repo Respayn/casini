@@ -7,13 +7,30 @@ use App\Data\TableReportColumnData;
 use App\Enums\ChannelReportGrouping;
 use App\Services\AgencyReportViewSettingsService;
 use DateTimeImmutable;
-use Illuminate\Support\Collection;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Schema;
 use Src\Application\Reports\GetList\ReportListItemDto;
 use Src\Presentation\Livewire\Traits\WithColumnSettings;
 use Tests\TestCase;
 
 class ReportGroupingAndColumnsTest extends TestCase
 {
+    use DatabaseTransactions;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        if (! Schema::hasTable('agency_report_view_settings')) {
+            Schema::create('agency_report_view_settings', function (Blueprint $table) {
+                $table->id();
+                $table->unsignedBigInteger('agency_id')->unique();
+                $table->json('settings');
+                $table->timestamps();
+            });
+        }
+    }
     public function test_planning_groups_same_named_clients_separately_by_client_id(): void
     {
         $rows = [
@@ -182,5 +199,36 @@ class ReportGroupingAndColumnsTest extends TestCase
         $cloned = clone $col;
         $cloned->isVisible = true;
         $this->assertFalse($col->isVisible);
+    }
+
+    public function test_partial_save_does_not_overwrite_concurrent_agency_field(): void
+    {
+        $service = app(AgencyReportViewSettingsService::class);
+        $repo = app(\App\Repositories\AgencyReportViewSettingsRepository::class);
+
+        // В одной вкладке сохранили группировку 'clients', в другой меняем только round_kopecks = false.
+        $service->save(grouping: 'clients', agencyId: 55);
+        $service->save(roundKopecks: false, agencyId: 55);
+        $this->assertSame(['grouping' => 'clients', 'round_kopecks' => false], $repo->get(55));
+
+        // Обратный порядок: меняем только группировку на 'project_type'.
+        $service->save(grouping: 'project_type', agencyId: 55);
+        $this->assertSame(['grouping' => 'project_type', 'round_kopecks' => false], $repo->get(55));
+    }
+
+    public function test_agency_without_row_does_not_inherit_user_personal_grouping(): void
+    {
+        $service = app(AgencyReportViewSettingsService::class);
+        $service->save(grouping: 'clients', roundKopecks: false, agencyId: 71);
+
+        session(['current_agency_id' => 71]);
+        $service->syncSessionFromAgency(71);
+        $this->assertSame('clients', \App\Support\SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, 71));
+
+        // Переходим на агентство 72 без записи в БД — даже если передан default 'none', оно не наследует 'clients'.
+        session(['current_agency_id' => 72]);
+        $service->syncSessionFromAgency(72);
+        $this->assertSame('none', \App\Support\SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, 72));
+        $this->assertTrue(\App\Support\SharedProductFilters::roundKopecks(72));
     }
 }

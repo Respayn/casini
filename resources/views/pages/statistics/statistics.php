@@ -91,7 +91,7 @@ class extends Component
         $this->queryData->showInactive = SharedProductFilters::resolveShowInactive($this->queryData->showInactive);
         $this->queryData->includeVat = SharedProductFilters::resolveIncludeVat($this->queryData->includeVat);
         $this->queryData->grouping = ChannelReportGrouping::from(
-            SharedProductFilters::resolveGrouping($this->queryData->grouping->value),
+            SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId),
         );
     }
 
@@ -202,19 +202,24 @@ class extends Component
             $this->rebuildQueryDataForPeriod();
         }
 
-        SharedProductFilters::rememberGrouping($this->queryData->grouping->value, $this->agencyId);
-        $this->queryData->grouping = ChannelReportGrouping::from(
-            SharedProductFilters::normalizeGrouping($this->queryData->grouping->value),
-        );
+        $normalizedGrouping = SharedProductFilters::normalizeGrouping($this->queryData->grouping->value);
+        $normalizedRound = $this->roundKopecks === 'N' ? 'N' : 'Y';
+        $round = $normalizedRound !== 'N';
 
-        $this->roundKopecks = $this->roundKopecks === 'N' ? 'N' : 'Y';
-        $round = $this->roundKopecks !== 'N';
-        SharedProductFilters::rememberRoundKopecks($round, $this->agencyId);
+        $groupingChanged = $this->originalQueryData === null || $normalizedGrouping !== $this->originalQueryData->grouping->value;
+        $roundChanged = $this->originalRoundKopecks === null || $normalizedRound !== $this->originalRoundKopecks;
+
         $this->agencyReportViewSettings->save(
-            grouping: $this->queryData->grouping->value,
-            roundKopecks: $round,
+            grouping: $groupingChanged ? $normalizedGrouping : null,
+            roundKopecks: $roundChanged ? $round : null,
             agencyId: $this->agencyId,
         );
+        $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
+
+        $this->queryData->grouping = ChannelReportGrouping::from(
+            SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId),
+        );
+        $this->roundKopecks = SharedProductFilters::resolveRoundKopecks(true, $this->agencyId) ? 'Y' : 'N';
         $this->statisticsService->saveAgencyModalSettings($this->queryData, $this->agencyId);
 
         $this->originalQueryData = null;
