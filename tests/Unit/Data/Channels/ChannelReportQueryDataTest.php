@@ -107,6 +107,23 @@ class ChannelReportQueryDataTest extends TestCase
         $this->assertSame('2026-07-01', $data->dateTo->toDateString());
     }
 
+    public function test_saved_range_and_later_selection_use_one_month(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-04'));
+
+        $payload = ChannelReportQueryData::create()->toArray();
+        $payload['dateFrom'] = '2026-11-01T00:00:00+00:00';
+        $payload['dateTo'] = '2026-12-01T00:00:00+00:00';
+        $query = ChannelReportQueryData::hydrateFromSavedSettings($payload);
+
+        $this->assertSame('2026-12-01', $query->dateFrom->toDateString());
+        $query->dateTo = Carbon::parse('2026-11-27');
+        $query->normalizeSelectedMonth();
+
+        $this->assertSame('2026-11-01', $query->dateFrom->toDateString());
+        $this->assertSame('2026-11-01', $query->dateTo->toDateString());
+    }
+
     public function test_hydrate_refreshes_direct_budget_tooltip_from_canonical(): void
     {
         Carbon::setTestNow(Carbon::parse('2026-08-04'));

@@ -199,15 +199,10 @@ class StatisticsReportQueryData extends Data implements Wireable
             $payload = [];
         }
 
-        if (! array_key_exists('dateFrom', $payload) && array_key_exists('dateTo', $payload)) {
-            $payload['dateFrom'] = $payload['dateTo'];
-        }
-
-        if (! array_key_exists('dateFrom', $payload) && ! array_key_exists('dateTo', $payload)) {
-            $current = Carbon::now()->startOfMonth()->toIso8601String();
-            $payload['dateFrom'] = $current;
-            $payload['dateTo'] = $current;
-        }
+        $selectedMonth = $payload['dateTo'] ?? $payload['dateFrom']
+            ?? Carbon::now()->startOfMonth()->toIso8601String();
+        $payload['dateFrom'] = $selectedMonth;
+        $payload['dateTo'] = $selectedMonth;
 
         $saved = self::from($payload);
         $saved->clampPeriodToPresent();
@@ -319,6 +314,12 @@ class StatisticsReportQueryData extends Data implements Wireable
     {
         return $this->dateFrom->year === $this->dateTo->year
             && $this->dateFrom->month === $this->dateTo->month;
+    }
+
+    public function normalizeSelectedMonth(): void
+    {
+        $this->dateFrom = $this->dateTo->copy();
+        $this->clampPeriodToPresent();
     }
 
     /**

@@ -100,6 +100,7 @@ trait WithReportDataRefresh
             return;
         }
 
+        $this->queryData->normalizeSelectedMonth();
         $pending = $this->buildRefreshPendingProjects();
 
         if ($pending === []) {
@@ -323,16 +324,6 @@ trait WithReportDataRefresh
             return false;
         }
 
-        if ($this->refreshPeriodFrom !== null) {
-            $currentFrom = $this->queryData->dateFrom instanceof Carbon
-                ? $this->queryData->dateFrom->copy()->startOfMonth()->toDateString()
-                : null;
-
-            if ($currentFrom !== $this->refreshPeriodFrom) {
-                $this->queryData->dateFrom = Carbon::parse($this->refreshPeriodFrom)->startOfMonth();
-            }
-        }
-
         if ($this->refreshPeriodTo !== null) {
             $currentTo = $this->queryData->dateTo instanceof Carbon
                 ? $this->queryData->dateTo->copy()->startOfMonth()->toDateString()
@@ -342,6 +333,8 @@ trait WithReportDataRefresh
                 $this->queryData->dateTo = Carbon::parse($this->refreshPeriodTo)->startOfMonth();
             }
         }
+
+        $this->queryData->normalizeSelectedMonth();
 
         if ((bool) $this->queryData->includeVat !== $this->refreshIncludeVat) {
             $this->queryData->includeVat = $this->refreshIncludeVat;

@@ -63,7 +63,7 @@ class extends Component
             Auth::user()->id,
             session('current_agency_id') ? (int) session('current_agency_id') : null,
         );
-        $this->queryData->clampPeriodToPresent();
+        $this->queryData->normalizeSelectedMonth();
         $this->agencyId = $this->agencyReportViewSettings->currentAgencyId();
         $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
         $this->applySharedProductFilters();
@@ -347,6 +347,8 @@ class extends Component
     #[Computed]
     public function reportData(): TableReportData
     {
+        $this->queryData->normalizeSelectedMonth();
+
         // Как в Каналах: сохраняем настройки пользователя при построении отчёта
         $this->statisticsService->saveUserSettings(
             Auth::user()->id,
@@ -363,7 +365,7 @@ class extends Component
 
     private function rebuildQueryDataForPeriod(): void
     {
-        $this->queryData->clampPeriodToPresent();
+        $this->queryData->normalizeSelectedMonth();
 
         $previous = $this->queryData;
         $rebuilt = StatisticsReportQueryData::create(

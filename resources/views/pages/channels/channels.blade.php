@@ -14,7 +14,7 @@
 
     {{-- Фильтры --}}
     @php
-        $reportLoadingTargets = 'queryData.showInactive, queryData.includeVat, queryData.dateFrom, queryData.dateTo, applySettingsSnapshot, applyGrouping, onSidebarProjectSelected, onSidebarProjectCleared, clearSidebarProjectFilter';
+        $reportLoadingTargets = 'queryData.showInactive, queryData.includeVat, queryData.dateTo, applySettingsSnapshot, applyGrouping, onSidebarProjectSelected, onSidebarProjectCleared, clearSidebarProjectFilter';
         $lockRefreshSlice = $isReportDataRefreshing && ! $isAutomaticDataRefresh;
         $lockRefreshSliceTitle = 'Пока идёт обновление данных, НДС и период менять нельзя';
     @endphp
@@ -49,12 +49,6 @@
             class="mr-[26px] flex items-center gap-2"
             @if ($lockRefreshSlice) title="{{ $lockRefreshSliceTitle }}" @endif
         >
-            <x-form.month-picker
-                wire:model.live="queryData.dateFrom"
-                disable-future
-                :disabled="$lockRefreshSlice"
-            />
-            <span class="text-secondary-text">—</span>
             <x-form.month-picker
                 wire:model.live="queryData.dateTo"
                 disable-future

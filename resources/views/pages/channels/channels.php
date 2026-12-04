@@ -60,7 +60,7 @@ class extends Component
         $this->queryData = $this->channelReportService->getUserSettings(
             Auth::user()->id,
         );
-        $this->queryData->clampPeriodToPresent();
+        $this->queryData->normalizeSelectedMonth();
         $this->agencyId = $this->agencyReportViewSettings->currentAgencyId();
         $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
         $this->applySharedProductFilters();
@@ -128,7 +128,7 @@ class extends Component
             return;
         }
 
-        $this->queryData->clampPeriodToPresent();
+        $this->queryData->normalizeSelectedMonth();
         unset($this->reportData);
     }
 
@@ -138,7 +138,7 @@ class extends Component
             return;
         }
 
-        $this->queryData->clampPeriodToPresent();
+        $this->queryData->normalizeSelectedMonth();
         unset($this->reportData);
     }
 
@@ -286,6 +286,8 @@ class extends Component
     #[Computed]
     public function reportData(): TableReportData
     {
+        $this->queryData->normalizeSelectedMonth();
+
         $this->persistUserSettings();
 
         $query = clone $this->queryData;
