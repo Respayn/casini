@@ -147,6 +147,23 @@ new class extends Component
             return num;
         },
 
+        toEditableValue(netValue, key) {
+            if (netValue === null || netValue === '' || Number.isNaN(netValue)) {
+                return null;
+            }
+            const num = parseFloat(netValue);
+            if (Number.isNaN(num)) {
+                return null;
+            }
+            if (this.isVatKey(key) && this.includeVat) {
+                return Math.round(num * this.vatMultiplier * 100) / 100;
+            }
+            if (this.isVatKey(key)) {
+                return Math.round(num * 100) / 100;
+            }
+            return num;
+        },
+
         toStorage(displayValue, key) {
             if (displayValue === null || displayValue === '' || Number.isNaN(displayValue)) {
                 return null;
@@ -242,14 +259,16 @@ new class extends Component
             <div x-data="{
                         isEditing: false,
                         localValue: null,
+                        initialValue: null,
                         tipOpen: false,
 
                         startEdit() {
                             if (!canEdit || parameter.is_calculated || this.isEditing) return;
                             this.isEditing = true;
                             const net = parameters[index].plans[month];
-                            const shown = toDisplay(net, parameter.key);
-                            this.localValue = shown;
+                            const editable = toEditableValue(net, parameter.key);
+                            this.initialValue = editable;
+                            this.localValue = editable;
                             this.$nextTick(() => $refs.input.focus());
                         },
 
@@ -266,12 +285,18 @@ new class extends Component
                                 } else if (
                                     parameter.format === 'integer'
                                     || parameter.format === 'percent'
-                                    || parameter.format === 'currency'
                                 ) {
                                     value = Math.round(num);
+                                } else if (parameter.format === 'currency') {
+                                    value = Math.round(num * 100) / 100;
                                 } else {
                                     value = num;
                                 }
+                            }
+
+                            // Клик без правки: базу не перезаписываем.
+                            if (value === this.initialValue) {
+                                return;
                             }
 
                             let prev = parameters[index].plans[month];
@@ -286,16 +311,6 @@ new class extends Component
                                 } else {
                                     prev = prevNum;
                                 }
-                            }
-
-                            // Клик без правки: экран уже округлён, базу не перезаписываем.
-                            if (
-                                value !== null
-                                && prev !== null
-                                && parameter.format === 'currency'
-                                && value === toDisplay(prev, parameter.key)
-                            ) {
-                                return;
                             }
 
                             // Экранное число → без НДС для базы

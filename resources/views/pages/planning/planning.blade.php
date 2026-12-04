@@ -85,14 +85,7 @@
         <div class="flex items-center gap-2">
             <h1>Планирование</h1>
             <x-overlay.modal-trigger name="planning-report-settings-modal" wire:click="openReportSettings">
-                <button
-                    type="button"
-                    class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-secondary-text transition hover:text-primary disabled:cursor-not-allowed"
-                    title="Настроить отчет"
-                    aria-label="Настроить отчет"
-                >
-                    <x-icons.settings />
-                </button>
+                <x-report.settings-gear :count="$this->reportSettingsDeviationCount" />
             </x-overlay.modal-trigger>
         </div>
         <div class="flex items-center">
@@ -100,6 +93,15 @@
                 loading="save" :disabled="!$hasChanges" wire:click="save" />
         </div>
     </div>
+
+    @if ($actionMessage)
+        <x-feedback.notice
+            class="mb-4"
+            :variant="$actionMessageType === 'error' ? 'error' : 'info'"
+        >
+            {{ $actionMessage }}
+        </x-feedback.notice>
+    @endif
 
     {{-- Фильтры: разметка как на Каналах/Статистике + год.
          На year-picker не вешаем wire:loading.class — иначе Alpine-цифра года затирается. --}}
@@ -136,9 +138,10 @@
             @if (empty($tableData))
                 <div class="mt-20 flex flex-col items-center gap-4">
                     <span class="text-caption-text">Нет клиенто-проектов для планирования</span>
-                    <div>
-                        <x-button.button icon="icons.plus" label="Добавить клиенто-проект" variant="primary" />
-                    </div>
+                    <x-report.add-clients-actions
+                        :can-edit="$this->canEditClientsAndProjects"
+                        :show-add-client="false"
+                    />
                 </div>
             @else
                 @php
@@ -260,14 +263,14 @@
                         @php
                             $clientProjectStripe = 0;
                         @endphp
-                        @foreach ($this->planGroups as $groupIndex => $group)
+                        @foreach ($this->planGroups as $group)
                             @unless ($isFlatView || $group['label'] === null)
                                 @php $groupRowCount = count($group['rows']); @endphp
-                                <x-data.table-row wire:key="planning-group.{{ $groupIndex }}.summary">
+                                <x-data.table-row wire:key="planning-group.{{ $group['key'] }}.summary">
                                     @if ($typeFirst)
                                         <x-report.group-toggle-cell
                                             :label="$group['label']"
-                                            :group-index="$groupIndex"
+                                            :group-key="$group['key']"
                                         />
                                         <x-data.table-cell class="bg-table-summary-bg whitespace-nowrap font-bold">
                                             {{ $groupRowCount }}
@@ -280,7 +283,7 @@
                                     @else
                                         <x-report.group-toggle-cell
                                             :label="$group['label']"
-                                            :group-index="$groupIndex"
+                                            :group-key="$group['key']"
                                         />
                                         <x-data.table-cell class="bg-table-summary-bg font-bold">
                                             {{ $groupRowCount }}
@@ -328,7 +331,7 @@
                                             class="h-px"
                                             :bg-color="$rowBgColor"
                                             wire:key="planning-row.{{ $rowIndex }}"
-                                            x-bind:class="{ 'report-group-data-row-collapsed': !(isFlat || expandedGroups['group-{{ $groupIndex }}']) }"
+                                            x-bind:class="{ 'report-group-data-row-collapsed': !(isFlat || expandedGroups['{{ $group['key'] }}']) }"
                                         >
                                             @if ($typeFirst)
                                                 <x-data.table-cell>
@@ -546,7 +549,6 @@
             </x-panel.scroll-panel>
                 </div>
             @endif
-        </div>
     </div>
 
     <x-overlay.modal name="planning-report-settings-modal" title="Настроить отчет">
@@ -558,8 +560,9 @@
                         <div>
                             <x-form.select
                                 wire:model="groupingDraft"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
-                                    ['label' => 'Без группировки', 'value' => 'none'],
+                                    ['label' => 'Без группировки', 'value' => 'none', 'isDefault' => true],
                                     ['label' => 'По клиентам', 'value' => 'clients'],
                                     ['label' => 'По типу клиенто-проекта', 'value' => 'project_type'],
                                 ]"
@@ -569,13 +572,24 @@
                 </x-form.form>
 
                 <div class="mt-7 flex justify-between">
-                    <x-button
-                        icon="icons.check"
-                        label="Применить изменения для всех"
-                        variant="primary"
-                        wire:click="applyReportGrouping"
-                        x-on:click="$dispatch('modal-hide', { name: 'planning-report-settings-modal' })"
-                    />
+                    <x-permissions.field-guard :enabled="$this->canEditReportSettings" :fill="false">
+                        @if ($this->canEditReportSettings)
+                            <x-button
+                                icon="icons.check"
+                                label="Применить изменения для всех"
+                                variant="primary"
+                                wire:click="applyReportGrouping"
+                                x-on:click="$dispatch('modal-hide', { name: 'planning-report-settings-modal' })"
+                            />
+                        @else
+                            <x-button
+                                icon="icons.check"
+                                label="Применить изменения для всех"
+                                variant="primary"
+                                disabled
+                            />
+                        @endif
+                    </x-permissions.field-guard>
                     <x-button
                         label="Отмена"
                         wire:click="cancelReportSettings"

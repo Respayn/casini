@@ -295,9 +295,6 @@ trait WithColumnSettings
             }
 
             $isVisible = (bool) $col['is_visible'];
-            if ($pinnedKey !== null && $col['key'] === $pinnedKey) {
-                $isVisible = true;
-            }
 
             $settings[] = new ColumnSetting(
                 key: $col['key'],

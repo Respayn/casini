@@ -5,10 +5,13 @@ namespace App\Livewire\Concerns;
 use App\Data\TableReportData;
 use App\Data\TableReportGroupData;
 use App\Data\TableReportRowData;
+use App\Enums\PermissionGroup;
+use App\Models\IntegrationProject;
 use App\Services\IntegrationSync\IntegrationAutomaticSyncStatus;
 use App\Services\IntegrationSync\IntegrationManualRefreshProgress;
 use App\Services\IntegrationSync\IntegrationManualRefreshTimestamp;
 use App\Services\IntegrationSync\IntegrationMetricsRefreshService;
+use App\Support\SystemSettingsSectionPermissions;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 
@@ -64,6 +67,11 @@ trait WithReportDataRefresh
         IntegrationManualRefreshProgress $progress,
         IntegrationAutomaticSyncStatus $automaticSync,
     ): void {
+        SystemSettingsSectionPermissions::ensureUserCanEdit(
+            PermissionGroup::from($this->reportRefreshProductKey()),
+            Auth::user(),
+        );
+
         $userId = Auth::id();
         $agencyId = $this->currentRefreshAgencyId();
 
@@ -621,7 +629,10 @@ trait WithReportDataRefresh
 
         $failed = (int) ($state['failed'] ?? 0);
         $this->setActionMessage(
-            IntegrationManualRefreshProgress::sharedFinishMessage($failed),
+            IntegrationManualRefreshProgress::sharedFinishMessage(
+                $failed,
+                $this->searchApiHistoricalRefreshNote($state),
+            ),
             $failed > 0 ? 'error' : 'success',
         );
         $this->lastDataRefreshLabel = $timestamps->formattedLabel($agencyId);
@@ -630,6 +641,32 @@ trait WithReportDataRefresh
         // Job уже записал уведомления в БД; шапка сама не поллит - просим обновить колокольчик.
         $this->dispatch('notifications-changed');
         unset($this->reportData);
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    protected function searchApiHistoricalRefreshNote(array $state): ?string
+    {
+        $projectIds = $this->refreshStateProjectIds($state);
+
+        if ($projectIds === [] || ! $this->refreshProjectsHaveSearchApi($projectIds)) {
+            return null;
+        }
+
+        return IntegrationManualRefreshProgress::searchApiNightOnlyRefreshNote();
+    }
+
+    /**
+     * @param  list<int>  $projectIds
+     */
+    private function refreshProjectsHaveSearchApi(array $projectIds): bool
+    {
+        return IntegrationProject::query()
+            ->where('is_enabled', true)
+            ->whereIn('project_id', $projectIds)
+            ->whereHas('integration', static fn ($query) => $query->where('code', 'yandex_search_api'))
+            ->exists();
     }
 
     abstract protected function reportRefreshProductKey(): string;

@@ -5,21 +5,28 @@ namespace App\Services\IntegrationSync\Collectors;
 use App\Contracts\IntegrationSyncCollector;
 use App\Data\IntegrationSync\IntegrationSyncCollectContext;
 use App\Data\IntegrationSync\IntegrationSyncResult;
+use App\Enums\YandexSearchApiDeferredOrderStatus;
 use App\Models\Project;
 use App\Models\SerpPosition;
 use App\Models\SerpTask;
 use App\Models\YandexSearchApiDailyTopPercent;
+use App\Models\YandexSearchApiDeferredOrder;
 use App\Repositories\AgencyRepository;
+use App\Repositories\YandexSearchApiDeferredOrderRepository;
 use App\Repositories\YandexSearchApiIncompleteDayRepository;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
 use App\Services\YandexSearchApi\YandexSearchApiAuthException;
 use App\Services\YandexSearchApi\YandexSearchApiCollectInterrupted;
+use App\Services\YandexSearchApi\YandexSearchApiDeferredPending;
+use App\Services\YandexSearchApi\YandexSearchApiNightWindowClosed;
+use App\Services\YandexSearchApi\YandexSearchApiRateLimitedException;
 use App\Services\YandexSearchApi\YandexSearchApiSerpSyncService;
 use App\Services\YandexSearchApiService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
@@ -39,6 +46,7 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
         private readonly YandexSearchApiSerpSyncService $serpSyncService,
         private readonly AgencyRepository $agencyRepository,
         private readonly YandexSearchApiIncompleteDayRepository $incompleteDays,
+        private readonly YandexSearchApiDeferredOrderRepository $deferredOrders,
     ) {}
 
     public function key(): string
@@ -73,14 +81,20 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
             $context->targetDate->copy()->startOfDay(),
             $context->targetDate->copy()->startOfDay(),
             $context->jobDeadline,
+            requireCompleteSnapshot: true,
         );
     }
 
+    /**
+     * @param  bool  $requireCompleteSnapshot  только ночной collect(): без позиций за просроченный день - ошибка.
+     *                                         Backfill / collectRange оставляют пересчёт по сохранённым позициям.
+     */
     public function collectRange(
         int $projectId,
         Carbon $from,
         Carbon $to,
         ?Carbon $jobDeadline = null,
+        bool $requireCompleteSnapshot = false,
     ): IntegrationSyncResult {
         $settings = $this->credentials->yandexSearchApi($projectId);
 
@@ -140,15 +154,29 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
         $maxPhrases = (int) config('services.yandex_search_api.max_phrases_per_run', 200);
         $deadline = $this->resolveDeadline($jobDeadline);
         $dateKeys = [];
+        $needsDefer = false;
+        $deferSeconds = max(30, (int) config('services.yandex_search_api.deferred_poll_interval_seconds', 60));
+        $deferMessage = 'Ожидание отложенных заказов Search API.';
 
         try {
             for ($day = $from->copy(); $day->lte($to); $day->addDay()) {
                 $dateKey = $day->toDateString();
                 $dateKeys[] = $dateKey;
-                $canFetchApi = $day->copy()->startOfDay()->gte($yesterdayLocal);
+                $canOrderApi = $day->copy()->startOfDay()->gte($yesterdayLocal);
+                $dayDone = $this->isDayDone($projectId, $dateKey, $settingsFingerprint);
+                $isIncomplete = $this->incompleteDays->isIncomplete($projectId, $dateKey);
+                $hasOpenOrders = $this->deferredOrders->orderedForProjectDate($projectId, $dateKey)->isNotEmpty();
 
-                if ($canFetchApi && ! $this->isDayDone($projectId, $dateKey, $settingsFingerprint)) {
-                    $this->fetchPositionsForDay(
+                // Заказы и опрос - только ночной collect() (requireCompleteSnapshot).
+                // Backfill не трогает операции: просроченный Ordered иначе сбрасывал диапазон.
+                $shouldProcessDeferred = ! $dayDone && $requireCompleteSnapshot && (
+                    $canOrderApi
+                    || $hasOpenOrders
+                    || $isIncomplete
+                );
+
+                if ($shouldProcessDeferred) {
+                    $dayResult = $this->processDeferredDay(
                         $projectId,
                         $taskIds,
                         $dateKey,
@@ -156,17 +184,56 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                         $maxPhrases,
                         $deadline,
                         $settingsFingerprint,
+                        allowNewOrders: $canOrderApi,
                     );
-                    $this->incompleteDays->clear($projectId, $dateKey);
-                    $this->markDayDone($projectId, $dateKey, $settingsFingerprint);
-                }
 
-                if ($canFetchApi || ! $this->incompleteDays->isIncomplete($projectId, $dateKey)) {
+                    if ($dayResult['failed'] ?? false) {
+                        $this->incompleteDays->mark($projectId, $dateKey);
+
+                        return IntegrationSyncResult::failure(
+                            (string) $dayResult['message'],
+                            requeue: false,
+                        );
+                    }
+
+                    if ($dayResult['defer']) {
+                        $needsDefer = true;
+                        $deferSeconds = max($deferSeconds, (int) $dayResult['defer_seconds']);
+                        $deferMessage = (string) $dayResult['message'];
+                    } elseif ($dayResult['complete']) {
+                        $this->incompleteDays->clear($projectId, $dateKey);
+                        $this->markDayDone($projectId, $dateKey, $settingsFingerprint);
+                        $this->upsertDailyAggregate($projectId, $dateKey);
+                    } else {
+                        $this->incompleteDays->mark($projectId, $dateKey);
+                    }
+                } elseif (! $isIncomplete) {
+                    // Только ночной collect(): первый заход после смены даты без позиций - ошибка.
+                    // Backfill через collectRange пересчитывает ТОП по уже сохранённым позициям.
+                    if (
+                        $requireCompleteSnapshot
+                        && ! $dayDone
+                        && ! $canOrderApi
+                        && $this->dayMissingRequiredPositions($taskIds, $dateKey, $maxPhrases)
+                    ) {
+                        $this->incompleteDays->mark($projectId, $dateKey);
+
+                        return IntegrationSyncResult::failure(
+                            'Срок снимка Search API истёк, позиции за день не получены.',
+                            requeue: false,
+                        );
+                    }
+
                     $this->upsertDailyAggregate($projectId, $dateKey);
                 }
+                // else: backfill + incomplete / открытые заказы - прежний ТОП не трогаем, идём дальше.
             }
 
             $this->forgetDayDoneMarkers($projectId, $dateKeys, $settingsFingerprint);
+
+            if ($needsDefer) {
+                return IntegrationSyncResult::defer($deferMessage, $deferSeconds);
+            }
 
             return IntegrationSyncResult::success();
         } catch (YandexSearchApiAuthException $e) {
@@ -178,6 +245,16 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
             return IntegrationSyncResult::failure(
                 $e->getMessage(),
                 requeue: false,
+            );
+        } catch (YandexSearchApiRateLimitedException $e) {
+            Log::warning('Integration sync: Yandex Search API rate limited', [
+                'project_id' => $projectId,
+                'message' => $e->getMessage(),
+            ]);
+
+            return IntegrationSyncResult::failure(
+                $e->getMessage(),
+                requeue: true,
             );
         } catch (LockTimeoutException $e) {
             Log::warning('Integration sync: Yandex Search API rate lock busy', [
@@ -215,9 +292,9 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
                 'message' => $e->getMessage(),
             ]);
 
-            return IntegrationSyncResult::failure(
+            return IntegrationSyncResult::defer(
                 $e->getMessage(),
-                requeue: true,
+                max(30, (int) config('services.yandex_search_api.deferred_poll_interval_seconds', 60)),
             );
         } catch (\Throwable $e) {
             Log::warning('Integration sync: Yandex Search API range failed', [
@@ -236,8 +313,9 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
 
     /**
      * @param  list<int>  $taskIds
+     * @return array{complete: bool, defer: bool, failed?: bool, defer_seconds: int, message: string}
      */
-    private function fetchPositionsForDay(
+    private function processDeferredDay(
         int $projectId,
         array $taskIds,
         string $dateKey,
@@ -245,7 +323,8 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
         int $maxPhrases,
         Carbon $deadline,
         string $settingsFingerprint,
-    ): void {
+        bool $allowNewOrders = true,
+    ): array {
         $tasks = SerpTask::query()
             ->with(['keyword', 'region'])
             ->where('project_id', $projectId)
@@ -263,20 +342,125 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
             $tasks = $tasks->take($maxPhrases);
         }
 
-        $cursorTaskId = $this->readCursor($projectId, $dateKey, $settingsFingerprint);
-        if ($cursorTaskId !== null) {
-            $tasks = $tasks->where('id', '>', $cursorTaskId)->values();
-        }
-
         if ($tasks->isEmpty()) {
-            $this->forgetCursor($projectId, $dateKey, $settingsFingerprint);
-
-            return;
+            return [
+                'complete' => true,
+                'defer' => false,
+                'defer_seconds' => 60,
+                'message' => '',
+            ];
         }
 
         $this->incompleteDays->mark($projectId, $dateKey);
 
+        // Пол 0: в тестах можно выставить 0 и опросить в том же проходе; в проде по умолчанию 300.
+        $minWait = max(0, (int) config('services.yandex_search_api.deferred_min_wait_seconds', 300));
+        $ttlHours = max(1, (int) config('services.yandex_search_api.deferred_result_ttl_hours', 12));
+        $pollSeconds = max(30, (int) config('services.yandex_search_api.deferred_poll_interval_seconds', 60));
+        $windowOpen = $this->searchApiService->isDeferredOrderWindowOpen();
+
+        /** @var Collection<int, YandexSearchApiDeferredOrder> $orders */
+        $orders = $this->deferredOrders->forTasksOnDate(
+            $tasks->pluck('id')->map(fn ($id) => (int) $id)->all(),
+            $dateKey,
+        );
+
+        $existingPositions = SerpPosition::query()
+            ->whereDate('check_date', $dateKey)
+            ->whereIn('serp_task_id', $tasks->pluck('id'))
+            ->pluck('serp_task_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $positionTaskIds = array_fill_keys($existingPositions, true);
+
+        $orderedPending = 0;
+        $needsSubmit = 0;
+        $deferSeconds = $pollSeconds;
+        $message = 'Ожидание отложенных заказов Search API.';
+
         foreach ($tasks as $task) {
+            $taskId = (int) $task->id;
+
+            if (isset($positionTaskIds[$taskId])) {
+                continue;
+            }
+
+            $order = $orders->get($taskId);
+
+            if ($order !== null && $order->status === YandexSearchApiDeferredOrderStatus::Failed) {
+                $this->deferredOrders->resetForReorder($order);
+                $order = null;
+            }
+
+            if ($order !== null && $order->status === YandexSearchApiDeferredOrderStatus::Done) {
+                continue;
+            }
+
+            if ($order !== null && $order->status === YandexSearchApiDeferredOrderStatus::Ordered) {
+                if ($order->ordered_at !== null && $order->ordered_at->gt(now()->subSeconds($minWait))) {
+                    $orderedPending++;
+                    $waitLeft = $minWait - $order->ordered_at->diffInSeconds(now());
+                    $deferSeconds = max($deferSeconds, max(30, $waitLeft));
+                    $message = 'Ждём минимальные 5 минут до опроса отложенного заказа Search API.';
+
+                    continue;
+                }
+
+                if ($order->ordered_at !== null && $order->ordered_at->lte(now()->subHours($ttlHours))) {
+                    $this->deferredOrders->markFailed($order, 'Истёк срок хранения результата отложенного заказа');
+                    $this->deferredOrders->resetForReorder($order);
+                    $needsSubmit++;
+
+                    continue;
+                }
+
+                try {
+                    $results = $this->searchApiService->fetchAsyncSearchResults(
+                        $order->operation_id,
+                        $deadline,
+                    );
+                } catch (YandexSearchApiDeferredPending $e) {
+                    $orderedPending++;
+                    $deferSeconds = max($deferSeconds, $e->retryAfterSeconds);
+                    $message = $e->getMessage();
+
+                    continue;
+                } catch (
+                    YandexSearchApiAuthException|
+                    YandexSearchApiRateLimitedException|
+                    LockTimeoutException|
+                    ConnectionException|
+                    RequestException|
+                    YandexSearchApiCollectInterrupted $e
+                ) {
+                    throw $e;
+                } catch (\Throwable $e) {
+                    $this->deferredOrders->markFailed($order, $e->getMessage());
+                    Log::warning('Yandex Search API: deferred order failed', [
+                        'project_id' => $projectId,
+                        'task_id' => $taskId,
+                        'operation_id' => $order->operation_id,
+                        'message' => $e->getMessage(),
+                    ]);
+                    $needsSubmit++;
+
+                    continue;
+                }
+
+                $this->storePositionFromResults($task, $dateKey, $domain, $results ?? []);
+                $this->deferredOrders->markDone($order);
+                $this->writeCursor($projectId, $dateKey, $taskId, $settingsFingerprint);
+                $positionTaskIds[$taskId] = true;
+
+                continue;
+            }
+
+            $needsSubmit++;
+
+            if (! $allowNewOrders || ! $windowOpen) {
+                continue;
+            }
+
             if (Carbon::now()->gte($deadline)) {
                 throw new YandexSearchApiCollectInterrupted(
                     'Съём Search API остановлен по лимиту времени. Продолжение со следующей попытки.',
@@ -287,55 +471,149 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
             $regionId = (int) ($task->region?->geo_id ?? 0);
 
             if ($phrase === '' || $regionId <= 0) {
+                $needsSubmit--;
+
                 continue;
             }
 
             try {
-                $results = $this->searchApiService->searchWeb($phrase, $regionId, deadline: $deadline);
-                $position = $this->searchApiService->resolvePositionForDomain($results, $domain);
-                $matchedUrl = null;
-
-                if ($position !== null) {
-                    foreach ($results as $item) {
-                        if ((int) ($item['position'] ?? 0) === $position) {
-                            $matchedUrl = (string) ($item['url'] ?? '');
-                            break;
-                        }
-                    }
-                }
-
-                SerpPosition::query()->updateOrCreate(
-                    [
-                        'serp_task_id' => $task->id,
-                        'check_date' => $dateKey,
-                    ],
-                    [
-                        'position' => $position,
-                        'url' => $matchedUrl !== '' ? $matchedUrl : null,
-                    ]
+                $operationId = $this->searchApiService->searchWebAsync(
+                    $phrase,
+                    $regionId,
+                    deadline: $deadline,
                 );
+            } catch (YandexSearchApiNightWindowClosed $e) {
+                $windowOpen = false;
+                $message = $e->getMessage();
 
-                $task->update(['last_check_at' => now()]);
-                $this->writeCursor($projectId, $dateKey, (int) $task->id, $settingsFingerprint);
-            } catch (
-                RequestException|
-                ConnectionException|
-                LockTimeoutException|
-                YandexSearchApiCollectInterrupted|
-                YandexSearchApiAuthException $e
-            ) {
-                throw $e;
-            } catch (\Throwable $e) {
-                Log::warning('Yandex Search API: phrase fetch failed', [
-                    'project_id' => $projectId,
-                    'task_id' => $task->id,
-                    'phrase' => $phrase,
-                    'message' => $e->getMessage(),
-                ]);
+                continue;
+            }
+
+            $this->deferredOrders->createOrdered($projectId, $taskId, $dateKey, $operationId);
+            $needsSubmit--;
+            $orders = $this->deferredOrders->forTasksOnDate(
+                $tasks->pluck('id')->map(fn ($id) => (int) $id)->all(),
+                $dateKey,
+            );
+            $order = $orders->get($taskId);
+
+            if ($order === null || $minWait > 0) {
+                $orderedPending++;
+                $deferSeconds = max($deferSeconds, max(30, $minWait));
+                $message = 'Отложенный заказ Search API принят, ждём выдачу.';
+
+                continue;
+            }
+
+            try {
+                $results = $this->searchApiService->fetchAsyncSearchResults(
+                    $order->operation_id,
+                    $deadline,
+                );
+            } catch (YandexSearchApiDeferredPending $e) {
+                $orderedPending++;
+                $deferSeconds = max($deferSeconds, $e->retryAfterSeconds);
+                $message = $e->getMessage();
+
+                continue;
+            }
+
+            $this->storePositionFromResults($task, $dateKey, $domain, $results ?? []);
+            $this->deferredOrders->markDone($order);
+            $this->writeCursor($projectId, $dateKey, $taskId, $settingsFingerprint);
+            $positionTaskIds[$taskId] = true;
+        }
+
+        $remainingWithoutPosition = 0;
+        foreach ($tasks as $task) {
+            if (! isset($positionTaskIds[(int) $task->id])) {
+                $remainingWithoutPosition++;
             }
         }
 
-        $this->forgetCursor($projectId, $dateKey, $settingsFingerprint);
+        if ($remainingWithoutPosition === 0) {
+            $this->forgetCursor($projectId, $dateKey, $settingsFingerprint);
+
+            return [
+                'complete' => true,
+                'defer' => false,
+                'defer_seconds' => $pollSeconds,
+                'message' => '',
+            ];
+        }
+
+        if ($orderedPending > 0) {
+            return [
+                'complete' => false,
+                'defer' => true,
+                'defer_seconds' => $deferSeconds,
+                'message' => $message,
+            ];
+        }
+
+        if ($needsSubmit > 0 && $allowNewOrders && $windowOpen) {
+            return [
+                'complete' => false,
+                'defer' => true,
+                'defer_seconds' => $pollSeconds,
+                'message' => 'Продолжаем отправку отложенных заказов Search API.',
+            ];
+        }
+
+        if ($needsSubmit > 0) {
+            // Окно закрыто или день уже не заказывается: новых POST не будет - явная ошибка, не defer на 5 мин.
+            return [
+                'complete' => false,
+                'defer' => false,
+                'failed' => true,
+                'defer_seconds' => $pollSeconds,
+                'message' => $allowNewOrders && ! $windowOpen
+                    ? 'Окно ночных отложенных заказов Search API закрыто. Позиции за день не получены.'
+                    : 'Срок снимка Search API истёк, позиции за день не получены.',
+            ];
+        }
+
+        return [
+            'complete' => false,
+            'defer' => true,
+            'defer_seconds' => $pollSeconds,
+            'message' => $message,
+        ];
+    }
+
+    /**
+     * @param  list<array{position: int, url: string, title: string}>  $results
+     */
+    private function storePositionFromResults(
+        SerpTask $task,
+        string $dateKey,
+        string $domain,
+        array $results,
+    ): void {
+        $position = $this->searchApiService->resolvePositionForDomain($results, $domain);
+        $matchedUrl = null;
+
+        if ($position !== null) {
+            foreach ($results as $item) {
+                if ((int) ($item['position'] ?? 0) === $position) {
+                    $matchedUrl = (string) ($item['url'] ?? '');
+                    break;
+                }
+            }
+        }
+
+        SerpPosition::query()->updateOrCreate(
+            [
+                'serp_task_id' => $task->id,
+                'check_date' => $dateKey,
+            ],
+            [
+                'position' => $position,
+                'url' => $matchedUrl !== '' ? $matchedUrl : null,
+            ]
+        );
+
+        $task->update(['last_check_at' => now()]);
     }
 
     private function resolveDeadline(?Carbon $jobDeadline = null): Carbon
@@ -391,19 +669,6 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
         return self::DAY_DONE_CACHE_PREFIX.".{$projectId}.{$dateKey}.{$settingsFingerprint}";
     }
 
-    private function readCursor(int $projectId, string $dateKey, string $settingsFingerprint): ?int
-    {
-        $value = Cache::get($this->cursorCacheKey($projectId, $dateKey, $settingsFingerprint));
-
-        if ($value === null || $value === '') {
-            return null;
-        }
-
-        $taskId = (int) $value;
-
-        return $taskId > 0 ? $taskId : null;
-    }
-
     private function writeCursor(
         int $projectId,
         string $dateKey,
@@ -447,6 +712,25 @@ class YandexSearchApiDailyPositionsCollector implements IntegrationSyncCollector
         foreach ($dateKeys as $dateKey) {
             Cache::forget($this->dayDoneCacheKey($projectId, $dateKey, $settingsFingerprint));
         }
+    }
+
+    /**
+     * @param  list<int>  $taskIds
+     */
+    private function dayMissingRequiredPositions(array $taskIds, string $dateKey, int $maxPhrases): bool
+    {
+        if ($taskIds === []) {
+            return false;
+        }
+
+        $limitedIds = array_slice($taskIds, 0, max(1, $maxPhrases));
+        $withPosition = SerpPosition::query()
+            ->whereDate('check_date', $dateKey)
+            ->whereIn('serp_task_id', $limitedIds)
+            ->distinct()
+            ->count('serp_task_id');
+
+        return $withPosition < count($limitedIds);
     }
 
     private function upsertDailyAggregate(int $projectId, string $dateKey): void

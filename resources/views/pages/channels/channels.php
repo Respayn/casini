@@ -7,13 +7,16 @@ use App\Data\Channels\ChannelReportQueryData;
 use App\Data\TableReportColumnData;
 use App\Data\TableReportData;
 use App\Enums\ChannelReportGrouping;
+use App\Enums\PermissionGroup;
 use App\Livewire\Concerns\WithReportDataRefresh;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
 use App\Services\AgencyReportViewSettingsService;
+use App\Support\ClientsAndProjectsPermissions;
+use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
+use App\Support\SystemSettingsSectionPermissions;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
-use Livewire\Attributes\On;
 use Livewire\Attributes\Renderless;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -36,6 +39,10 @@ class extends Component
 
     public string $actionMessageType = 'success';
 
+    public ?int $agencyId = null;
+
+    public ?string $originalRoundKopecks = null;
+
     private ChannelReportServiceInterface $channelReportService;
 
     private AgencyReportViewSettingsService $agencyReportViewSettings;
@@ -54,7 +61,8 @@ class extends Component
             Auth::user()->id,
         );
         $this->queryData->clampPeriodToPresent();
-        $this->agencyReportViewSettings->syncSessionFromAgency();
+        $this->agencyId = $this->agencyReportViewSettings->currentAgencyId();
+        $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
         $this->applySharedProductFilters();
     }
 
@@ -79,13 +87,34 @@ class extends Component
         $this->queryData->showInactive = SharedProductFilters::resolveShowInactive($this->queryData->showInactive);
         $this->queryData->includeVat = SharedProductFilters::resolveIncludeVat($this->queryData->includeVat);
         $this->queryData->grouping = ChannelReportGrouping::from(
-            SharedProductFilters::resolveGrouping($this->queryData->grouping->value),
+            SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId),
         );
     }
 
     public function pinnedGroupingColumnField(): ?string
     {
         return SharedProductFilters::pinnedColumnField($this->queryData->grouping->value);
+    }
+
+    #[Computed]
+    public function reportSettingsDeviationCount(): int
+    {
+        return ReportSettingsDeviationCount::forChannels(
+            $this->queryData->grouping->value,
+            SharedProductFilters::roundKopecks(),
+        );
+    }
+
+    #[Computed]
+    public function canEditClientsAndProjects(): bool
+    {
+        return ClientsAndProjectsPermissions::userCanEdit(Auth::user());
+    }
+
+    #[Computed]
+    public function canEditReportSettings(): bool
+    {
+        return SystemSettingsSectionPermissions::userCanEdit(PermissionGroup::CHANNELS, Auth::user());
     }
 
     protected function afterSidebarProjectFilterChanged(): void
@@ -120,6 +149,7 @@ class extends Component
     public function saveSettingsSnapshot()
     {
         $this->originalQueryData = clone $this->queryData;
+        $this->originalRoundKopecks = SharedProductFilters::roundKopecks($this->agencyId) ? 'Y' : 'N';
     }
 
     /**
@@ -131,6 +161,7 @@ class extends Component
             $this->queryData = clone $this->originalQueryData;
             $this->originalQueryData = null;
         }
+        $this->originalRoundKopecks = null;
     }
 
     /**
@@ -138,16 +169,8 @@ class extends Component
      */
     public function applySettingsSnapshot()
     {
-        $pinnedField = $this->pinnedGroupingColumnField();
-        if ($pinnedField !== null) {
-            $this->queryData->columns->each(function (TableReportColumnData $col) use ($pinnedField): void {
-                if ($col->field === $pinnedField) {
-                    $col->isVisible = true;
-                }
-            });
-        }
-
         $this->originalQueryData = null;
+        $this->originalRoundKopecks = null;
         $this->persistUserSettings();
         unset($this->reportData, $this->visibleColumns);
     }
@@ -251,6 +274,7 @@ class extends Component
             return $columns;
         }
 
+        $pinned = clone $pinned;
         $pinned->isVisible = true;
 
         return $columns
@@ -272,19 +296,44 @@ class extends Component
         return $this->channelReportService->getReportData($query, $this->sidebarProjectId);
     }
 
-    #[On('group-settings-applied')]
-    public function applyGrouping($grouping, $roundKopecks = 'Y')
+    public function applyGrouping($grouping, $roundKopecks = 'Y', $initialGrouping = null, $initialRoundKopecks = null)
     {
-        $round = $roundKopecks !== 'N';
-        SharedProductFilters::rememberGrouping((string) $grouping);
-        SharedProductFilters::rememberRoundKopecks($round);
+        SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::CHANNELS, Auth::user());
+
+        if (! $this->agencyReportViewSettings->matchesCurrentAgency($this->agencyId)) {
+            $this->setActionMessage('Контекст агентства изменился в другой вкладке. Обновите страницу, чтобы применить настройки.', 'error');
+
+            return;
+        }
+
+        $normalizedGrouping = SharedProductFilters::normalizeGrouping((string) $grouping);
+        $normalizedRound = $roundKopecks === 'N' ? 'N' : 'Y';
+        $round = $normalizedRound !== 'N';
+
+        $openedGrouping = $initialGrouping !== null
+            ? SharedProductFilters::normalizeGrouping((string) $initialGrouping)
+            : ($this->originalQueryData?->grouping->value ?? $this->queryData->grouping->value);
+        $openedRound = $initialRoundKopecks !== null
+            ? ($initialRoundKopecks === 'N' ? 'N' : 'Y')
+            : ($this->originalRoundKopecks ?? (SharedProductFilters::roundKopecks($this->agencyId) ? 'Y' : 'N'));
+
+        $groupingChanged = ($initialGrouping === null && $this->originalQueryData === null) || $normalizedGrouping !== $openedGrouping;
+        $roundChanged = ($initialRoundKopecks === null && $this->originalRoundKopecks === null) || $normalizedRound !== $openedRound;
+
         $this->agencyReportViewSettings->save(
-            grouping: (string) $grouping,
-            roundKopecks: $round,
+            grouping: $groupingChanged ? $normalizedGrouping : null,
+            roundKopecks: $roundChanged ? $round : null,
+            agencyId: $this->agencyId,
         );
-        $this->queryData->grouping = ChannelReportGrouping::from(
-            SharedProductFilters::normalizeGrouping((string) $grouping),
-        );
+        $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
+
+        $syncedGrouping = SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId);
+        $syncedRound = SharedProductFilters::resolveRoundKopecks(true, $this->agencyId) ? 'Y' : 'N';
+        $this->queryData->grouping = ChannelReportGrouping::from($syncedGrouping);
+        $this->dispatch('channels-group-settings-synced', grouping: $syncedGrouping, roundKopecks: $syncedRound);
+
+        $this->originalQueryData = null;
+        $this->originalRoundKopecks = null;
         $this->persistUserSettings();
         unset($this->reportData, $this->visibleColumns);
     }

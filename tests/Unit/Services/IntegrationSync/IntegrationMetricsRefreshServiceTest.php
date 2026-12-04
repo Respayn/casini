@@ -121,7 +121,7 @@ class IntegrationMetricsRefreshServiceTest extends TestCase
         $calls = [];
 
         $failing = $this->makeCollector('callibri_daily_leads', true, $calls, fail: true);
-        $ok = $this->makeCollector('yandex_search_api_daily_positions', true, $calls);
+        $ok = $this->makeCollector('yandex_direct_campaign_stats', true, $calls);
         $brokenSupports = $this->makeCollector('broken', true, $calls, throwOnSupports: true);
 
         $dispatcher = new IntegrationSyncDispatcher([$failing, $brokenSupports, $ok]);
@@ -135,11 +135,31 @@ class IntegrationMetricsRefreshServiceTest extends TestCase
 
         $this->assertSame(0, $stats['updated']);
         $this->assertSame(1, $stats['failed']);
-        $this->assertSame(['callibri_daily_leads', 'yandex_search_api_daily_positions'], $calls);
+        $this->assertSame(['callibri_daily_leads', 'yandex_direct_campaign_stats'], $calls);
         Event::assertDispatched(IntegrationSyncFailed::class, function (IntegrationSyncFailed $event) {
             return $event->projectId === 10
                 && $event->collector === 'callibri_daily_leads';
         });
+    }
+
+    public function test_manual_refresh_skips_yandex_search_api_collector(): void
+    {
+        $calls = [];
+
+        $searchApi = $this->makeCollector('yandex_search_api_daily_positions', true, $calls);
+        $ok = $this->makeCollector('callibri_daily_leads', true, $calls);
+
+        $dispatcher = new IntegrationSyncDispatcher([$searchApi, $ok]);
+        $service = $this->makeService($dispatcher, Mockery::mock(ChannelDirectMetricsService::class));
+
+        $stats = $service->refreshReportData(
+            [10],
+            Carbon::parse('2026-08-01'),
+            Carbon::parse('2026-08-01'),
+        );
+
+        $this->assertSame(1, $stats['updated']);
+        $this->assertSame(['callibri_daily_leads'], $calls);
     }
 
     /**

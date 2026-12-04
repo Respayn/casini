@@ -38,6 +38,17 @@ class DispatchDueIntegrationSyncsCommand extends Command
             $run = $dispatcher->startRun($localDate, $timezone, $targetDate);
             $this->info("Started sync run #{$run->id} target={$targetDate}");
 
+            $searchApi = $dispatcher->dispatchSearchApiIfDue(
+                $this->option('now') ? Carbon::parse($this->option('now'), 'UTC') : null,
+            );
+            if (($searchApi['created'] ?? 0) > 0 || ($searchApi['resumed'] ?? 0) > 0) {
+                $this->info(sprintf(
+                    'Search API deferred: created=%d resumed=%d',
+                    (int) ($searchApi['created'] ?? 0),
+                    (int) ($searchApi['resumed'] ?? 0),
+                ));
+            }
+
             return self::SUCCESS;
         }
 
@@ -46,14 +57,25 @@ class DispatchDueIntegrationSyncsCommand extends Command
             : null;
 
         $run = $dispatcher->dispatchIfDue($nowUtc);
+        $searchApi = $dispatcher->dispatchSearchApiIfDue($nowUtc);
 
-        if ($run === null) {
+        if ($run === null && ($searchApi['created'] ?? 0) === 0 && ($searchApi['resumed'] ?? 0) === 0) {
             $this->line('No sync due');
 
             return self::SUCCESS;
         }
 
-        $this->info("Started sync run #{$run->id}");
+        if ($run !== null) {
+            $this->info("Started sync run #{$run->id}");
+        }
+
+        if (($searchApi['created'] ?? 0) > 0 || ($searchApi['resumed'] ?? 0) > 0) {
+            $this->info(sprintf(
+                'Search API deferred: created=%d resumed=%d',
+                (int) ($searchApi['created'] ?? 0),
+                (int) ($searchApi['resumed'] ?? 0),
+            ));
+        }
 
         return self::SUCCESS;
     }

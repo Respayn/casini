@@ -4,6 +4,7 @@ namespace App\Livewire\Channels;
 
 use App\Enums\ChannelReportGrouping;
 use App\Support\SharedProductFilters;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 class GroupSettingsModal extends Component
@@ -16,28 +17,29 @@ class GroupSettingsModal extends Component
 
     public string $roundKopecks = 'Y';
 
-    public function mount($initialGrouping)
+    public bool $canEditReportSettings = true;
+
+    public function mount($initialGrouping, bool $canEditReportSettings = true)
     {
         $this->initialGrouping = $initialGrouping;
         $this->grouping = $initialGrouping;
+        $this->canEditReportSettings = $canEditReportSettings;
 
         $round = SharedProductFilters::resolveRoundKopecks(true) ? 'Y' : 'N';
         $this->initialRoundKopecks = $round;
         $this->roundKopecks = $round;
     }
 
-    public function apply(): void
+    #[On('channels-group-settings-synced')]
+    public function syncFromParent(string $grouping, string $roundKopecks): void
     {
-        $this->roundKopecks = $this->roundKopecks === 'N' ? 'N' : 'Y';
-        $this->initialGrouping = $this->grouping;
-        $this->initialRoundKopecks = $this->roundKopecks;
+        $resolved = ChannelReportGrouping::from(SharedProductFilters::normalizeGrouping($grouping));
+        $round = $roundKopecks === 'N' ? 'N' : 'Y';
 
-        $this->dispatch(
-            'group-settings-applied',
-            grouping: $this->grouping->value,
-            roundKopecks: $this->roundKopecks,
-        );
-        $this->dispatch('modal-hide', name: 'group-settings-modal');
+        $this->initialGrouping = $resolved;
+        $this->grouping = $resolved;
+        $this->initialRoundKopecks = $round;
+        $this->roundKopecks = $round;
     }
 
     public function cancel(): void

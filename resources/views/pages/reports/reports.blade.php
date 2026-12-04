@@ -17,14 +17,7 @@
         <div class="flex items-center gap-2">
             <h1>Отчеты</h1>
             <x-overlay.modal-trigger name="reports-report-settings-modal" wire:click="openReportSettings">
-                <button
-                    type="button"
-                    class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-secondary-text transition hover:text-primary disabled:cursor-not-allowed"
-                    title="Настроить отчет"
-                    aria-label="Настроить отчет"
-                >
-                    <x-icons.settings />
-                </button>
+                <x-report.settings-gear :count="$this->reportSettingsDeviationCount" />
             </x-overlay.modal-trigger>
         </div>
         <div class="flex items-center gap-2.5">
@@ -61,6 +54,15 @@
         <x-report.table-toolbar :refreshable="false" :column-trigger-action="false" />
     </div>
 
+    @if ($actionMessage)
+        <x-feedback.notice
+            class="mt-3 mb-0"
+            :variant="$actionMessageType === 'error' ? 'error' : 'info'"
+        >
+            {{ $actionMessage }}
+        </x-feedback.notice>
+    @endif
+
     @if (empty($this->reports))
         <div class="mt-20 flex flex-col items-center gap-4">
             <span class="text-caption-text">Нет отчетов для отображения</span>
@@ -86,15 +88,15 @@
                     </x-data.table-columns>
                     <x-data.table-rows>
                         @php $pinnedField = $this->pinnedColumnKey(); @endphp
-                        @foreach ($this->reportGroups as $groupIndex => $group)
+                        @foreach ($this->reportGroups as $group)
                             @unless ($isFlatView || $group['label'] === null)
                                 @php $groupRowCount = count($group['rows']); @endphp
-                                <x-data.table-row wire:key="reports-group.{{ $groupIndex }}.summary">
+                                <x-data.table-row wire:key="reports-group.{{ $group['key'] }}.summary">
                                     @foreach ($this->visibleColumns as $column)
                                         @if ($pinnedField !== null && $column['key'] === $pinnedField)
                                             <x-report.group-toggle-cell
                                                 :label="$group['label']"
-                                                :group-index="$groupIndex"
+                                                :group-key="$group['key']"
                                             />
                                         @elseif (in_array($column['key'], ['client', 'project'], true))
                                             <x-data.table-cell @class([
@@ -113,7 +115,7 @@
                             @foreach ($group['rows'] as $report)
                             <x-data.table-row
                                 wire:key="report-row.{{ $report->reportId }}"
-                                x-bind:class="{ 'report-group-data-row-collapsed': !(isFlat || expandedGroups['group-{{ $groupIndex }}']) }"
+                                x-bind:class="{ 'report-group-data-row-collapsed': !(isFlat || expandedGroups['{{ $group['key'] }}']) }"
                             >
                                 @foreach ($this->visibleColumns as $column)
                                     @switch($column['key'])
@@ -231,8 +233,9 @@
                         <div>
                             <x-form.select
                                 wire:model="groupingDraft"
+                                :disabled="! $this->canEditReportSettings"
                                 :options="[
-                                    ['label' => 'Без группировки', 'value' => 'none'],
+                                    ['label' => 'Без группировки', 'value' => 'none', 'isDefault' => true],
                                     ['label' => 'По клиентам', 'value' => 'clients'],
                                     ['label' => 'По типу клиенто-проекта', 'value' => 'project_type'],
                                 ]"
@@ -242,13 +245,24 @@
                 </x-form.form>
 
                 <div class="mt-7 flex justify-between">
-                    <x-button
-                        icon="icons.check"
-                        label="Применить изменения для всех"
-                        variant="primary"
-                        wire:click="applyReportGrouping"
-                        x-on:click="$dispatch('modal-hide', { name: 'reports-report-settings-modal' })"
-                    />
+                    <x-permissions.field-guard :enabled="$this->canEditReportSettings" :fill="false">
+                        @if ($this->canEditReportSettings)
+                            <x-button
+                                icon="icons.check"
+                                label="Применить изменения для всех"
+                                variant="primary"
+                                wire:click="applyReportGrouping"
+                                x-on:click="$dispatch('modal-hide', { name: 'reports-report-settings-modal' })"
+                            />
+                        @else
+                            <x-button
+                                icon="icons.check"
+                                label="Применить изменения для всех"
+                                variant="primary"
+                                disabled
+                            />
+                        @endif
+                    </x-permissions.field-guard>
                     <x-button
                         label="Отмена"
                         wire:click="cancelReportSettings"

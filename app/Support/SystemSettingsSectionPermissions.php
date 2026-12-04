@@ -5,6 +5,7 @@ namespace App\Support;
 use App\Enums\PermissionGroup;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
+use Spatie\Permission\Exceptions\UnauthorizedException;
 
 class SystemSettingsSectionPermissions
 {
@@ -65,6 +66,13 @@ class SystemSettingsSectionPermissions
         }
 
         return $user->hasAnyPermission(self::editPermissionNames($group));
+    }
+
+    public static function ensureUserCanEdit(PermissionGroup $group, ?User $user = null): void
+    {
+        if (! self::userCanEdit($group, $user)) {
+            throw UnauthorizedException::forPermissions(self::editPermissionNames($group));
+        }
     }
 
     /**

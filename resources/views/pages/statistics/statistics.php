@@ -6,11 +6,15 @@ use App\Data\Statistics\StatisticsReportQueryData;
 use App\Data\TableReportColumnData;
 use App\Data\TableReportData;
 use App\Enums\ChannelReportGrouping;
+use App\Enums\PermissionGroup;
 use App\Livewire\Concerns\WithReportDataRefresh;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
 use App\Services\AgencyReportViewSettingsService;
 use App\Services\Statistics\StatisticsService;
+use App\Support\ClientsAndProjectsPermissions;
+use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
+use App\Support\SystemSettingsSectionPermissions;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Renderless;
@@ -35,6 +39,8 @@ class extends Component
 
     public string $actionMessageType = 'success';
 
+    public ?int $agencyId = null;
+
     public string $roundKopecks = 'Y';
 
     public ?string $originalRoundKopecks = null;
@@ -58,9 +64,10 @@ class extends Component
             session('current_agency_id') ? (int) session('current_agency_id') : null,
         );
         $this->queryData->clampPeriodToPresent();
-        $this->agencyReportViewSettings->syncSessionFromAgency();
+        $this->agencyId = $this->agencyReportViewSettings->currentAgencyId();
+        $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
         $this->applySharedProductFilters();
-        $this->roundKopecks = SharedProductFilters::resolveRoundKopecks(true) ? 'Y' : 'N';
+        $this->roundKopecks = SharedProductFilters::resolveRoundKopecks(true, $this->agencyId) ? 'Y' : 'N';
     }
 
     public function updatedQueryDataShowInactive(): void
@@ -84,13 +91,38 @@ class extends Component
         $this->queryData->showInactive = SharedProductFilters::resolveShowInactive($this->queryData->showInactive);
         $this->queryData->includeVat = SharedProductFilters::resolveIncludeVat($this->queryData->includeVat);
         $this->queryData->grouping = ChannelReportGrouping::from(
-            SharedProductFilters::resolveGrouping($this->queryData->grouping->value),
+            SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId),
         );
     }
 
     public function pinnedGroupingColumnField(): ?string
     {
         return SharedProductFilters::pinnedColumnField($this->queryData->grouping->value);
+    }
+
+    #[Computed]
+    public function reportSettingsDeviationCount(): int
+    {
+        return ReportSettingsDeviationCount::forStatistics(
+            $this->queryData->grouping->value,
+            SharedProductFilters::roundKopecks(),
+            $this->queryData->detailLevel->value,
+            $this->queryData->accumulateData,
+            $this->queryData->highlightUnmetKpi,
+            $this->queryData->treatMissingPlanAsUnmet,
+        );
+    }
+
+    #[Computed]
+    public function canEditClientsAndProjects(): bool
+    {
+        return ClientsAndProjectsPermissions::userCanEdit(Auth::user());
+    }
+
+    #[Computed]
+    public function canEditReportSettings(): bool
+    {
+        return SystemSettingsSectionPermissions::userCanEdit(PermissionGroup::STATISTICS, Auth::user());
     }
 
     protected function afterSidebarProjectFilterChanged(): void
@@ -143,36 +175,54 @@ class extends Component
     }
 
     /**
-     * Применяет изменения в настройках столбцов / отчёта
+     * «Настроить столбцы» → только этому пользователю (как в Каналах).
      */
     public function applySettingsSnapshot(): void
     {
-        if ($this->originalQueryData !== null
-            && $this->queryData->detailLevel !== $this->originalQueryData->detailLevel) {
+        $this->originalQueryData = null;
+        $this->originalRoundKopecks = null;
+        unset($this->reportData, $this->visibleColumns);
+    }
+
+    /**
+     * «Настроить отчет» → «Применить изменения для всех» на агентство.
+     */
+    public function applyReportSettingsForAgency(): void
+    {
+        SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::STATISTICS, Auth::user());
+
+        if (! $this->agencyReportViewSettings->matchesCurrentAgency($this->agencyId)) {
+            $this->setActionMessage('Контекст агентства изменился в другой вкладке. Обновите страницу, чтобы применить настройки.', 'error');
+
+            return;
+        }
+
+        $renderedDetailLevel = $this->originalQueryData?->detailLevel ?? $this->queryData->detailLevel;
+
+        $normalizedGrouping = SharedProductFilters::normalizeGrouping($this->queryData->grouping->value);
+        $normalizedRound = $this->roundKopecks === 'N' ? 'N' : 'Y';
+        $round = $normalizedRound !== 'N';
+
+        $groupingChanged = $this->originalQueryData === null || $normalizedGrouping !== $this->originalQueryData->grouping->value;
+        $roundChanged = $this->originalRoundKopecks === null || $normalizedRound !== $this->originalRoundKopecks;
+
+        $this->agencyReportViewSettings->save(
+            grouping: $groupingChanged ? $normalizedGrouping : null,
+            roundKopecks: $roundChanged ? $round : null,
+            agencyId: $this->agencyId,
+        );
+        $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
+
+        $this->statisticsService->saveAgencyModalSettings($this->queryData, $this->agencyId, $this->originalQueryData);
+
+        if ($this->queryData->detailLevel !== $renderedDetailLevel) {
             $this->rebuildQueryDataForPeriod();
         }
 
-        SharedProductFilters::rememberGrouping($this->queryData->grouping->value);
         $this->queryData->grouping = ChannelReportGrouping::from(
-            SharedProductFilters::normalizeGrouping($this->queryData->grouping->value),
+            SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $this->agencyId),
         );
-
-        $this->roundKopecks = $this->roundKopecks === 'N' ? 'N' : 'Y';
-        $round = $this->roundKopecks !== 'N';
-        SharedProductFilters::rememberRoundKopecks($round);
-        $this->agencyReportViewSettings->save(
-            grouping: $this->queryData->grouping->value,
-            roundKopecks: $round,
-        );
-
-        $pinnedField = $this->pinnedGroupingColumnField();
-        if ($pinnedField !== null) {
-            $this->queryData->columns->each(function (TableReportColumnData $col) use ($pinnedField): void {
-                if ($col->field === $pinnedField) {
-                    $col->isVisible = true;
-                }
-            });
-        }
+        $this->roundKopecks = SharedProductFilters::resolveRoundKopecks(true, $this->agencyId) ? 'Y' : 'N';
 
         $this->originalQueryData = null;
         $this->originalRoundKopecks = null;
@@ -277,6 +327,7 @@ class extends Component
             return $columns;
         }
 
+        $pinned = clone $pinned;
         $pinned->isVisible = true;
 
         return $columns

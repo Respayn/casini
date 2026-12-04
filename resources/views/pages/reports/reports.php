@@ -1,10 +1,13 @@
 <?php
 
 use App\Enums\ChannelReportGrouping;
+use App\Enums\PermissionGroup;
 use App\Livewire\Concerns\WithSidebarProjectFilter;
 use App\Services\AgencyReportViewSettingsService;
+use App\Support\ReportSettingsDeviationCount;
 use App\Support\SharedProductFilters;
 use App\Support\SidebarProjectAccess;
+use App\Support\SystemSettingsSectionPermissions;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
@@ -56,6 +59,12 @@ new
 
         public ?int $pendingDownloadId = null;
 
+        public ?string $actionMessage = null;
+
+        public string $actionMessageType = 'success';
+
+        public ?int $agencyId = null;
+
         /** @var list<string> */
         public array $generationWarnings = [];
 
@@ -79,6 +88,18 @@ new
 
         /** Снимок настроек до открытия модалки */
         public array $columnSettingsSnapshot = [];
+
+        #[Computed]
+        public function reportSettingsDeviationCount(): int
+        {
+            return ReportSettingsDeviationCount::forGroupingOnly($this->grouping);
+        }
+
+        #[Computed]
+        public function canEditReportSettings(): bool
+        {
+            return SystemSettingsSectionPermissions::userCanEdit(PermissionGroup::REPORTS, Auth::user());
+        }
 
         #[Computed]
         public function canCreateReports(): bool
@@ -119,9 +140,10 @@ new
 
             $this->periodFrom = Carbon::now()->startOfMonth()->startOfDay();
             $this->periodTo = $this->periodFrom->copy();
-            $this->agencyReportViewSettings->syncSessionFromAgency();
+            $this->agencyId = $this->agencyReportViewSettings->currentAgencyId();
+            $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
             $this->showInactiveProjects = SharedProductFilters::resolveShowInactive($this->showInactiveProjects);
-            $this->grouping = SharedProductFilters::resolveGrouping($this->grouping);
+            $this->grouping = SharedProductFilters::resolveGrouping($this->grouping, $this->agencyId);
             $this->groupingDraft = $this->grouping;
         }
 
@@ -133,10 +155,19 @@ new
 
         public function applyReportGrouping(): void
         {
-            SharedProductFilters::rememberGrouping($this->groupingDraft);
+            SystemSettingsSectionPermissions::ensureUserCanEdit(PermissionGroup::REPORTS, Auth::user());
+
+            if (! $this->agencyReportViewSettings->matchesCurrentAgency($this->agencyId)) {
+                $this->actionMessage = 'Контекст агентства изменился в другой вкладке. Обновите страницу, чтобы применить настройки.';
+                $this->actionMessageType = 'error';
+
+                return;
+            }
+
+            SharedProductFilters::rememberGrouping($this->groupingDraft, $this->agencyId);
             $this->grouping = SharedProductFilters::normalizeGrouping($this->groupingDraft);
             $this->groupingDraft = $this->grouping;
-            $this->agencyReportViewSettings->save(grouping: $this->grouping);
+            $this->agencyReportViewSettings->save(grouping: $this->grouping, agencyId: $this->agencyId);
             unset($this->reportGroups, $this->isFlatGroupingView, $this->visibleColumns);
         }
 
@@ -162,7 +193,7 @@ new
         }
 
         /**
-         * @return list<array{label: ?string, rows: list<ReportListItemDto>}>
+         * @return list<array{key: string, label: ?string, rows: list<ReportListItemDto>}>
          */
         #[Computed]
         public function reportGroups(): array
@@ -171,28 +202,32 @@ new
 
             if ($this->isFlatGroupingView) {
                 return [[
+                    'key' => 'flat',
                     'label' => null,
                     'rows' => $reports,
                 ]];
             }
 
+            $byClients = $this->grouping === ChannelReportGrouping::CLIENTS->value;
+
             $grouped = [];
             foreach ($reports as $report) {
-                $label = $this->grouping === ChannelReportGrouping::CLIENTS->value
-                    ? $report->clientName
-                    : $report->channelGroupLabel;
-                $grouped[$label][] = $report;
+                $label = $byClients ? $report->clientName : $report->channelGroupLabel;
+                $groupKey = $byClients
+                    ? 'client-' . $report->clientId
+                    : 'type-' . md5($label);
+
+                if (! isset($grouped[$groupKey])) {
+                    $grouped[$groupKey] = [
+                        'key' => $groupKey,
+                        'label' => $label,
+                        'rows' => [],
+                    ];
+                }
+                $grouped[$groupKey]['rows'][] = $report;
             }
 
-            $result = [];
-            foreach ($grouped as $label => $rows) {
-                $result[] = [
-                    'label' => $label,
-                    'rows' => $rows,
-                ];
-            }
-
-            return $result;
+            return array_values($grouped);
         }
 
         public function updatedShowInactiveProjects(): void

@@ -5,7 +5,6 @@ namespace App\Services;
 use App\Repositories\AgencyReportViewSettingsRepository;
 use App\Support\SharedProductFilters;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Общие настройки «Настроить отчет» на агентство: группировка и округление копеек.
@@ -30,6 +29,11 @@ class AgencyReportViewSettingsService
             : null;
     }
 
+    public function matchesCurrentAgency(?int $openedAgencyId): bool
+    {
+        return $openedAgencyId === $this->currentAgencyId();
+    }
+
     /**
      * Запись агентства → сессия SharedProductFilters (перезапись при каждом открытии экрана).
      */
@@ -42,22 +46,26 @@ class AgencyReportViewSettingsService
 
         $settings = $this->repository->get($agencyId);
         if ($settings === null) {
+            SharedProductFilters::forgetAgencyReportView($agencyId);
+
             return;
         }
 
         if (isset($settings['grouping']) && is_string($settings['grouping'])) {
-            SharedProductFilters::rememberGrouping($settings['grouping']);
+            SharedProductFilters::rememberGrouping($settings['grouping'], $agencyId);
+        } else {
+            session()->forget("shared_product_filters.grouping.agency_{$agencyId}");
         }
 
         if (array_key_exists('round_kopecks', $settings)) {
-            SharedProductFilters::rememberRoundKopecks((bool) $settings['round_kopecks']);
+            SharedProductFilters::rememberRoundKopecks((bool) $settings['round_kopecks'], $agencyId);
+        } else {
+            session()->forget("shared_product_filters.round_kopecks.agency_{$agencyId}");
         }
     }
 
     /**
-     * Сохранить частичные поля, остальное из уже сохранённого не затирать.
-     * Блокируем строку агентства, чтобы параллельные сохранения (группировка и округление)
-     * не затирали друг друга и не ломались на unique agency_id при первом insert.
+     * Сохранить частичные поля атомарно, остальное из уже сохранённого не затирать.
      */
     public function save(?string $grouping = null, ?bool $roundKopecks = null, ?int $agencyId = null): void
     {
@@ -70,14 +78,7 @@ class AgencyReportViewSettingsService
             return;
         }
 
-        DB::transaction(function () use ($agencyId, $grouping, $roundKopecks): void {
-            DB::table('agencies')
-                ->where('id', $agencyId)
-                ->lockForUpdate()
-                ->first();
-
-            $current = $this->repository->get($agencyId) ?? [];
-
+        $this->repository->updateAtomically($agencyId, function (array $current) use ($grouping, $roundKopecks): array {
             if ($grouping !== null) {
                 $current['grouping'] = SharedProductFilters::normalizeGrouping($grouping);
             }
@@ -86,7 +87,7 @@ class AgencyReportViewSettingsService
                 $current['round_kopecks'] = $roundKopecks;
             }
 
-            $this->repository->save($agencyId, $current);
+            return $current;
         });
     }
 }
