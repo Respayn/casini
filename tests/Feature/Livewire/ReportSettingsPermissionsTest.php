@@ -51,4 +51,52 @@ class ReportSettingsPermissionsTest extends TestCase
             SystemSettingsSectionPermissions::editPermissionNames($group),
         );
     }
+
+    public function test_manual_refresh_guards_product_edit_permission(): void
+    {
+        $source = file_get_contents(base_path('app/Livewire/Concerns/WithReportDataRefresh.php'));
+
+        $this->assertIsString($source);
+        $this->assertStringContainsString(
+            'SystemSettingsSectionPermissions::ensureUserCanEdit(',
+            $source,
+        );
+        $this->assertStringContainsString(
+            'PermissionGroup::from($this->reportRefreshProductKey())',
+            $source,
+        );
+
+        $toolbar = file_get_contents(base_path('resources/views/components/report/table-toolbar.blade.php'));
+        $this->assertIsString($toolbar);
+        $this->assertStringContainsString("'canRefresh' => true", $toolbar);
+        $this->assertStringContainsString('x-permissions.field-guard', $toolbar);
+
+        foreach ([
+            'resources/views/pages/channels/channels.blade.php',
+            'resources/views/pages/statistics/statistics.blade.php',
+        ] as $bladePath) {
+            $blade = file_get_contents(base_path($bladePath));
+            $this->assertIsString($blade);
+            $this->assertStringContainsString(
+                ':can-refresh="$this->canEditReportSettings"',
+                $blade,
+            );
+        }
+    }
+
+    public function test_refresh_product_key_maps_to_edit_permission_groups(): void
+    {
+        $this->assertSame(
+            ['edit channels', 'full channels'],
+            SystemSettingsSectionPermissions::editPermissionNames(
+                PermissionGroup::from('channels'),
+            ),
+        );
+        $this->assertSame(
+            ['edit statistics', 'full statistics'],
+            SystemSettingsSectionPermissions::editPermissionNames(
+                PermissionGroup::from('statistics'),
+            ),
+        );
+    }
 }

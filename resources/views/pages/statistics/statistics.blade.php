@@ -65,6 +65,7 @@
         <x-report.table-toolbar
             :last-refresh-label="$lastDataRefreshLabel"
             :confirm-unfiltered-refresh="$sidebarProjectId === null"
+            :can-refresh="$this->canEditReportSettings"
         />
     </div>
 

@@ -5,11 +5,13 @@ namespace App\Livewire\Concerns;
 use App\Data\TableReportData;
 use App\Data\TableReportGroupData;
 use App\Data\TableReportRowData;
+use App\Enums\PermissionGroup;
 use App\Models\IntegrationProject;
 use App\Services\IntegrationSync\IntegrationAutomaticSyncStatus;
 use App\Services\IntegrationSync\IntegrationManualRefreshProgress;
 use App\Services\IntegrationSync\IntegrationManualRefreshTimestamp;
 use App\Services\IntegrationSync\IntegrationMetricsRefreshService;
+use App\Support\SystemSettingsSectionPermissions;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 
@@ -65,6 +67,11 @@ trait WithReportDataRefresh
         IntegrationManualRefreshProgress $progress,
         IntegrationAutomaticSyncStatus $automaticSync,
     ): void {
+        SystemSettingsSectionPermissions::ensureUserCanEdit(
+            PermissionGroup::from($this->reportRefreshProductKey()),
+            Auth::user(),
+        );
+
         $userId = Auth::id();
         $agencyId = $this->currentRefreshAgencyId();
 
