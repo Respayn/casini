@@ -1,5 +1,6 @@
 <?php
 
+use App\Support\YandexMetrikaRollbackGuard;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -35,12 +36,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        $grainMigration = require __DIR__.'/2026_11_29_220000_add_grain_and_metrika_visits_period_totals.php';
-        $grainMigration->ensureCanRollback();
-
-        if (DB::table('yandex_metrika_search_engines_stats')->where('visits_collected', false)->exists()) {
-            throw new RuntimeException('Откат Метрики невозможен: есть исторические значения без подтверждённой метрики визитов.');
-        }
+        YandexMetrikaRollbackGuard::ensureCanRollback();
 
         Schema::table('yandex_metrika_search_engines_stats', function (Blueprint $table) {
             $table->dropColumn(['visits_collected', 'conversions_collected']);

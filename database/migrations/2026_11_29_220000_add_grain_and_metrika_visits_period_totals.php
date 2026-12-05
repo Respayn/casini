@@ -1,5 +1,6 @@
 <?php
 
+use App\Support\YandexMetrikaRollbackGuard;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -62,7 +63,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        $this->ensureCanRollback();
+        YandexMetrikaRollbackGuard::ensureCanRollback();
 
         Schema::dropIfExists('yandex_metrika_visits_period_totals');
 
@@ -83,19 +84,6 @@ return new class extends Migration
             $table->dropColumn('grain');
             $table->unique(['project_id', 'goal_name', 'month'], 'project_goal_month_ds_unique');
         });
-    }
-
-    public function ensureCanRollback(): void
-    {
-        foreach (['yandex_metrika_search_engines_stats', 'yandex_metrika_goal_direct_summary'] as $table) {
-            if (DB::table($table)->where('grain', 'day')->exists()) {
-                throw new RuntimeException("Откат Метрики невозможен: в {$table} есть дневные данные.");
-            }
-        }
-
-        if (DB::table('yandex_metrika_visits_period_totals')->exists()) {
-            throw new RuntimeException('Откат Метрики невозможен: есть сохранённые периодные итоги.');
-        }
     }
 
     /**
