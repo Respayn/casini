@@ -109,6 +109,32 @@ class StatisticsClosingColumnsCalculatorTest extends TestCase
         $this->assertNull($result['summary'][1]['plan_percent']); // план бюджета не задан
     }
 
+    public function test_missing_day_blocks_monthly_leads_cpl_and_bonus_even_after_month_end(): void
+    {
+        $project = $this->makeProject(ProjectType::CONTEXT_AD, Kpi::LEADS);
+        $month = Carbon::parse('2026-11-01');
+        $days = [];
+        for ($day = 1; $day <= 30; $day++) {
+            $days[sprintf('2026-11-%02d', $day)] = $day === 30 ? 1 : 0;
+        }
+        $calculate = fn (array $leads) => $this->calculator->calculate(
+            $project, $month, $this->leadsPlan(100), ['2026-11-30' => 60.0], $leads,
+            today: Carbon::parse('2026-12-01'),
+            requireCompleteLeadMonth: true,
+        );
+
+        $missing = $days;
+        unset($missing['2026-11-15']);
+        $partial = $calculate($missing);
+        $this->assertNull($partial['summary'][0]['value']);
+        $this->assertNull($partial['summary'][2]['value']);
+        $this->assertSame('dash', $partial['bonuses']['kind']);
+
+        $complete = $calculate($days);
+        $this->assertSame(60.0, $complete['summary'][0]['value']);
+        $this->assertSame(1, $complete['summary'][2]['value']);
+    }
+
     public function test_summary_plan_percent_when_plan_set(): void
     {
         $project = $this->makeProject(ProjectType::CONTEXT_AD, Kpi::LEADS);

@@ -297,7 +297,6 @@ class YandexMetrikaReportsSync
         }
         $keys = array_merge($keys, match ($report) {
             self::GOALS_UTM => ['utm_filter_mode', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'],
-            self::VISITS_SEARCH_ENGINES => ['search_engines_all', 'search_engines'],
             self::VISITS_SEARCH_QUERIES => ['search_queries_minus'],
             default => [],
         });
@@ -306,6 +305,9 @@ class YandexMetrikaReportsSync
             $snapshot[$key] = $settings[$key] ?? null;
         }
         $snapshot['enabled'] = (bool) ($settings['reports'][$report] ?? false);
+        if ($report === self::VISITS_SEARCH_ENGINES) {
+            $snapshot['search_engines'] = YandexMetrikaIntegrationSettingsData::resolveSearchEnginesSelection(collect($settings));
+        }
 
         return $snapshot;
     }
