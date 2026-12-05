@@ -56,6 +56,7 @@ class YandexMetrikaModalTest extends TestCase
                         'id' => 12345678,
                         'site' => 'example.ru',
                         'name' => 'Example',
+                        'time_zone_name' => 'Europe/Moscow',
                     ],
                     [
                         'id' => 87654321,
@@ -79,7 +80,6 @@ class YandexMetrikaModalTest extends TestCase
             ->assertDispatched('modal-show')
             ->assertSee('Номер счетчика')
             ->assertSee('Сначала включите синхронизацию')
-            ->assertSee('часовым поясом счётчика в Яндекс Метрике')
             ->assertSee('Добавить фильтр по странице входа')
             ->assertSee('Откуда считаем цели?')
             ->assertSee('Из отчёта UTM-метки')
@@ -87,6 +87,22 @@ class YandexMetrikaModalTest extends TestCase
             ->assertSee('Выберите цели, по которым хотите получать статистику')
             ->assertDontSee('По какому параметру рассчитываем достижение целей?')
             ->assertSee('Проверить работу интеграции');
+    }
+
+    #[Test]
+    public function test_modal_shows_disabled_counter_timezone_field(): void
+    {
+        $component = Livewire::actingAs($this->createUserWithAgency())
+            ->test('pages::system-settings.client-project-form')
+            ->set('clientProjectForm.projectType', ProjectType::CONTEXT_AD->value)
+            ->call('selectIntegration', 'yandex_metrika')
+            ->assertDontSee('Основной часовой пояс агентства')
+            ->assertSee('Часовой пояс счётчика');
+
+        $this->assertMatchesRegularExpression(
+            '/<input\b(?=[^>]*\bdisabled\b)(?=[^>]*\bid="metrika-counter-time-zone")[^>]*>/',
+            $component->html(),
+        );
     }
 
     #[Test]
@@ -288,6 +304,8 @@ class YandexMetrikaModalTest extends TestCase
         $this->assertArrayHasKey('counters', $result);
         $this->assertSame('12345678', $result['counters'][0]['value']);
         $this->assertSame('12345678 (example.ru)', $result['counters'][0]['label']);
+        $this->assertSame('Europe/Moscow', $result['counters'][0]['time_zone_name']);
+        $this->assertSame('', $result['counters'][1]['time_zone_name']);
         $this->assertSame('87654321 (shop.test)', $result['counters'][1]['label']);
     }
 

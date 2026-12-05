@@ -4,10 +4,10 @@ namespace App\Services\YandexMetrika;
 
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
 use App\Enums\YandexMetrikaSearchEngine;
-use App\Repositories\AgencyRepository;
 use App\Repositories\IntegrationRepository;
 use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
 use App\Services\YandexMetrikaService;
+use App\Support\YandexMetrikaTimezone;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -55,7 +55,6 @@ class YandexMetrikaReportsSync
         private readonly YandexMetrikaService $metrikaService,
         private readonly YandexMetrikaRepositoryInterface $repository,
         private readonly IntegrationRepository $integrationRepository,
-        private readonly AgencyRepository $agencyRepository,
         private readonly YandexMetrikaSyncPeriod $syncPeriod,
     ) {}
 
@@ -85,7 +84,7 @@ class YandexMetrikaReportsSync
     }
 
     /**
-     * Все проекты с включённым отчётом: период с месяца включения съёма по сегодня.
+     * Все проекты с включённым отчётом: период с месяца включения съёма по последний закрытый день счётчика.
      *
      * @return array{synced: int, skipped: int, failed: int, errors: array<int, string>}
      */
@@ -105,7 +104,8 @@ class YandexMetrikaReportsSync
             }
 
             $syncEnabledAt = (string) $settings['sync_enabled_at'];
-            $period = $this->syncPeriod->range(Carbon::parse($syncEnabledAt), Carbon::now(), $syncEnabledAt);
+            $timezone = YandexMetrikaTimezone::calendarTimezone($settings);
+            $period = $this->syncPeriod->range(Carbon::parse($syncEnabledAt), Carbon::yesterday($timezone), $syncEnabledAt);
 
             if ($period === null) {
                 $stats['skipped']++;
@@ -143,10 +143,15 @@ class YandexMetrikaReportsSync
      */
     public function syncReport(int $projectId, array $settings, string $report, Carbon $from, Carbon $to): void
     {
-        $counterTimezone = filled($settings['counter_time_zone'] ?? null)
-            ? (string) $settings['counter_time_zone']
-            : null;
-        $timezone = $this->agencyRepository->getProjectTimeZone($projectId) ?? $counterTimezone;
+        $timezone = YandexMetrikaTimezone::calendarTimezone($settings);
+        $from = Carbon::parse($from->toDateString(), $timezone);
+        $to = Carbon::parse($to->toDateString(), $timezone)->min(Carbon::yesterday($timezone));
+        if ($from->gt($to)) {
+            return;
+        }
+
+        // Reporting API использует календарь счётчика, если не передавать смещение.
+        $counterTimezone = $timezone;
 
         $filters = is_array($settings['filters'] ?? null) ? $settings['filters'] : null;
         $dataMode = (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE);
@@ -215,6 +220,10 @@ class YandexMetrikaReportsSync
 
         foreach ($rows as $row) {
             $day = $row['month'];
+            if ($day < $from->toDateString() || $day > $to->toDateString()) {
+                continue;
+            }
+
             $monthKey = Carbon::parse($day)->startOfMonth()->toDateString();
 
             $engineKey = $row['search_engine'].'|'.$day;
@@ -405,6 +414,10 @@ class YandexMetrikaReportsSync
 
             $coveredDays = [];
             foreach ($rows as $row) {
+                if ($row['month'] < $from->toDateString() || $row['month'] > $to->toDateString()) {
+                    continue;
+                }
+
                 $this->repository->upsertSearchEnginesVisits($projectId, $row['search_engine'], $row['month'], $row['value']);
                 $coveredDays[$row['month']] = true;
             }

@@ -2,7 +2,6 @@
 
 namespace Tests\Unit\Services\YandexMetrika;
 
-use App\Repositories\AgencyRepository;
 use App\Repositories\IntegrationRepository;
 use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
 use App\Services\YandexMetrika\YandexMetrikaReportsSync;
@@ -28,14 +27,10 @@ class YandexMetrikaDirectSummaryAtomicSyncTest extends TestCase
         $repository->expects($this->never())->method('upsertGoalDirectSummary');
         $repository->expects($this->never())->method('upsertGoalDirectCampaigns');
 
-        $agencyRepository = $this->createMock(AgencyRepository::class);
-        $agencyRepository->method('getProjectTimeZone')->willReturn(null);
-
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,
             $repository,
             $this->createStub(IntegrationRepository::class),
-            $agencyRepository,
             new YandexMetrikaSyncPeriod,
         );
 
@@ -76,9 +71,6 @@ class YandexMetrikaDirectSummaryAtomicSyncTest extends TestCase
             ->method('upsertGoalDirectCampaigns')
             ->with(11, []);
 
-        $agencyRepository = $this->createMock(AgencyRepository::class);
-        $agencyRepository->method('getProjectTimeZone')->willReturn(null);
-
         DB::shouldReceive('transaction')
             ->once()
             ->andReturnUsing(static fn (callable $callback) => $callback());
@@ -87,7 +79,6 @@ class YandexMetrikaDirectSummaryAtomicSyncTest extends TestCase
             $metrikaService,
             $repository,
             $this->createStub(IntegrationRepository::class),
-            $agencyRepository,
             new YandexMetrikaSyncPeriod,
         );
 

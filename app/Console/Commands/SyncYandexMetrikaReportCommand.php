@@ -3,7 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
-use App\Repositories\AgencyRepository;
+use App\Support\YandexMetrikaTimezone;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
 use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use Illuminate\Console\Command;
@@ -68,9 +68,7 @@ class SyncYandexMetrikaReportCommand extends Command
             return self::FAILURE;
         }
 
-        $timezone = app(AgencyRepository::class)->getProjectTimeZone($projectId)
-            ?? (($settings['counter_time_zone'] ?? null) ?: null)
-            ?? config('app.timezone');
+        $timezone = YandexMetrikaTimezone::calendarTimezone($settings);
         $from = Carbon::parse($month.'-01', $timezone)->startOfDay();
         if ($from->gte(Carbon::now($timezone)->startOfMonth())) {
             $this->error('Укажите закрытый месяц.');

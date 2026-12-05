@@ -8,6 +8,18 @@ use Throwable;
 
 class YandexMetrikaTimezone
 {
+    /** @param array<string, mixed> $settings */
+    public static function calendarTimezone(array $settings): string
+    {
+        $timezone = trim((string) ($settings['counter_time_zone'] ?? ''));
+
+        if (in_array($timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
+            return $timezone;
+        }
+
+        return config('app.timezone', 'UTC');
+    }
+
     /**
      * Смещение пояса для параметра timezone Reporting API (±hh:mm).
      * Пустой или неизвестный IANA-пояс не ломает запрос: возвращаем null.

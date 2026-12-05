@@ -4,7 +4,6 @@ namespace Tests\Feature;
 
 use App\Models\Project;
 use App\Models\YandexMetrikaVisitsGeo;
-use App\Repositories\AgencyRepository;
 use App\Repositories\IntegrationRepository;
 use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
 use App\Services\YandexMetrika\YandexMetrikaReportsSync;
@@ -41,7 +40,6 @@ class YandexMetrikaGeoVisitsSyncTest extends TestCase
             $metrikaService,
             app(EloquentYandexMetrikaRepository::class),
             $this->createStub(IntegrationRepository::class),
-            app(AgencyRepository::class),
             new YandexMetrikaSyncPeriod,
         );
 
@@ -77,7 +75,6 @@ class YandexMetrikaGeoVisitsSyncTest extends TestCase
             $this->createStub(YandexMetrikaService::class),
             $this->createStub(EloquentYandexMetrikaRepository::class),
             $this->createStub(IntegrationRepository::class),
-            $this->createStub(AgencyRepository::class),
             new YandexMetrikaSyncPeriod,
         );
 

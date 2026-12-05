@@ -1120,9 +1120,7 @@
                         const selected = this.counterOptions.find(
                             o => String(o.value) === String(this.settings.counter_id)
                         );
-                        if (selected?.time_zone_name) {
-                            this.settings.counter_time_zone = selected.time_zone_name;
-                        }
+                        this.settings.counter_time_zone = selected?.time_zone_name || '';
                     }
                 }
             } catch (e) {
@@ -1562,15 +1560,6 @@
             Чтобы выбрать цели и настроить отчёты Яндекс Метрики, сначала укажите «Тип клиенто-проекта» («Контекстная реклама» или «SEO-продвижение») в карточке проекта.
         </div>
 
-        <div class="border-primary mb-4 break-words rounded-lg border bg-blue-50 p-4 text-sm text-primary-text">
-            Чтобы цифры в Касини совпадали с интерфейсом Яндекс Метрики, проверьте, чтобы в
-            <a
-                class="text-primary underline"
-                href="{{ route('system-settings.agency.default') }}"
-            >настройках агентства</a>
-            поле «Основной часовой пояс агентства» совпадало с часовым поясом счётчика в Яндекс Метрике.
-        </div>
-
         @unless ($platformConfigured)
             <p class="text-warning-red mb-4 text-sm">
                 Интеграция Яндекс Метрики не настроена на сервере. Обратитесь к администратору.
@@ -1722,6 +1711,18 @@
                         </template>
                     </div>
                 </div>
+            </div>
+        </x-form.form-field>
+
+        <x-form.form-field>
+            <x-form.form-label for="metrika-counter-time-zone">Часовой пояс счётчика</x-form.form-label>
+            <div class="w-[305px]">
+                <x-form.input-text
+                    id="metrika-counter-time-zone"
+                    disabled
+                    x-bind:value="settings.counter_time_zone"
+                    x-bind:placeholder="settings.counter_id ? 'Не указан в Яндекс Метрике' : 'Выберите счётчик'"
+                />
             </div>
         </x-form.form-field>
 

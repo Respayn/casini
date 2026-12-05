@@ -3,7 +3,6 @@
 namespace Tests\Unit\Services\YandexMetrika;
 
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
-use App\Repositories\AgencyRepository;
 use App\Repositories\IntegrationRepository;
 use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
 use App\Services\YandexMetrika\YandexMetrikaReportsSync;
@@ -23,20 +22,17 @@ class YandexMetrikaSearchVisitsMetricSyncTest extends TestCase
             ->with($this->anything(), $this->anything(), YandexMetrikaIntegrationSettingsData::VISITS_METRIC_VISITS)
             ->willReturn([
                 ['search_engine' => 'yandex', 'search_engine_label' => 'Яндекс', 'month' => '2026-09-01', 'value' => 5],
+                ['search_engine' => 'yandex', 'search_engine_label' => 'Яндекс', 'month' => '2026-09-03', 'value' => 10],
             ]);
 
         $repository = $this->createMock(YandexMetrikaRepositoryInterface::class);
         $repository->expects($this->once())->method('zeroSearchEnginesVisitsInRange');
         $repository->expects($this->exactly(2))->method('upsertSearchEnginesVisits');
 
-        $agencyRepository = $this->createMock(AgencyRepository::class);
-        $agencyRepository->method('getProjectTimeZone')->willReturn(null);
-
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,
             $repository,
             $this->createStub(IntegrationRepository::class),
-            $agencyRepository,
             new YandexMetrikaSyncPeriod,
         );
 

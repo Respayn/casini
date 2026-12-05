@@ -10,6 +10,7 @@ use App\Services\IntegrationSync\IntegrationProjectCredentials;
 use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
 use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use App\Support\SafeLogger;
+use App\Support\YandexMetrikaTimezone;
 use Illuminate\Support\Carbon;
 use Src\Domain\ValueObjects\DateTimeRange;
 use Throwable;
@@ -52,6 +53,7 @@ class YandexMetrikaReportsCollector implements IntegrationSyncCollector
         return $this->sync(
             $context->projectId,
             fn (string $syncEnabledAt) => $this->syncPeriod->nightly($context->targetDate, $syncEnabledAt),
+            $context->targetDate,
         );
     }
 
@@ -70,7 +72,7 @@ class YandexMetrikaReportsCollector implements IntegrationSyncCollector
     /**
      * @param  callable(string): ?DateTimeRange  $resolvePeriod
      */
-    private function sync(int $projectId, callable $resolvePeriod): IntegrationSyncResult
+    private function sync(int $projectId, callable $resolvePeriod, ?Carbon $nightlyDate = null): IntegrationSyncResult
     {
         $settings = $this->credentials->settingsFor($projectId, self::INTEGRATION_CODE);
         $reports = $settings === null ? [] : $this->reportsSync->readyReports($settings);
@@ -83,6 +85,18 @@ class YandexMetrikaReportsCollector implements IntegrationSyncCollector
 
         if ($period === null) {
             return IntegrationSyncResult::success();
+        }
+
+        if ($nightlyDate !== null) {
+            $timezone = YandexMetrikaTimezone::calendarTimezone($settings);
+            $closesAt = Carbon::parse($nightlyDate->toDateString(), $timezone)->addDay();
+            $now = Carbon::now($timezone);
+            if ($now->lt($closesAt)) {
+                return IntegrationSyncResult::defer(
+                    'День в часовом поясе счётчика Яндекс Метрики ещё не завершён',
+                    (int) ceil($now->diffInSeconds($closesAt)),
+                );
+            }
         }
 
         $from = Carbon::instance($period->getStart());
