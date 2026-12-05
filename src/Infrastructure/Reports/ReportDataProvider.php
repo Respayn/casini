@@ -31,7 +31,6 @@ use Src\Domain\YandexMetrika\YandexMetrikaGoalConversion;
 use Src\Domain\YandexMetrika\YandexMetrikaGoalDirectSummary;
 use Src\Domain\YandexMetrika\YandexMetrikaGoalUtm;
 use Src\Domain\YandexMetrika\YandexMetrikaRepositoryInterface;
-use Src\Domain\YandexMetrika\YandexMetrikaSearchEngineGoal;
 use Src\Domain\YandexMetrika\YandexMetrikaSearchEnginesStats;
 use Src\Domain\YandexMetrika\YandexMetrikaVisitsGeo;
 use Src\Domain\YandexMetrika\YandexMetrikaVisitsSearchQueries;
@@ -315,19 +314,10 @@ class ReportDataProvider implements ReportDataProviderInterface
                 'yandex' => [YandexMetrikaSearchEngineGoals::YANDEX_NAME_KEY, YandexMetrikaSearchEngineGoals::YANDEX_VALUE_KEY, YandexMetrikaSearchEngineGoals::YANDEX_TOTAL_KEY],
                 'google' => [YandexMetrikaSearchEngineGoals::GOOGLE_NAME_KEY, YandexMetrikaSearchEngineGoals::GOOGLE_VALUE_KEY, YandexMetrikaSearchEngineGoals::GOOGLE_TOTAL_KEY],
             ] as $engine => [$nameKey, $valueKey, $totalKey]) {
-                $monthly = $this->goalMonthlyByName($goalStats, $engine, $selectedGoalIds);
-                $pairs = YandexMetrikaSearchEngineGoals::pairRows($goalStats, $engine, $selectedGoalIds);
-                foreach ($pairs as &$pair) {
-                    if (array_diff($period->monthKeys(), array_keys($monthly[$pair['phrase']] ?? [])) !== []) {
-                        $pair['position'] = '';
-                    }
-                }
-                unset($pair);
-
-                $builder->keywordPositionPair($nameKey, $valueKey, $this->withMonthlySeries($pairs, $monthly, $buckets, '', true, requireComplete: true));
-                $totals = $this->goalMonthlyTotals($goalStats, $engine, $selectedGoalIds);
-                $builder->value($totalKey, array_diff($period->monthKeys(), array_keys($totals)) === [] ? (string) array_sum($totals) : '');
-                $periodSeries[$totalKey] = $buckets->seriesFromMonthly($totals, '', true, requireComplete: true);
+                $goals = YandexMetrikaSearchEngineGoals::summarize($goalStats, $engine, $selectedGoalIds, $period, $buckets);
+                $builder->keywordPositionPair($nameKey, $valueKey, $goals['pairs']);
+                $builder->value($totalKey, $goals['total']);
+                $periodSeries[$totalKey] = $goals['series'];
             }
         });
 
@@ -775,13 +765,12 @@ class ReportDataProvider implements ReportDataProviderInterface
         ReportPeriodBuckets $buckets,
         string $empty,
         bool $sumTotal,
-        bool $requireComplete = false,
     ): array {
         return array_map(
             static fn (array $row): array => [
                 'phrase' => $row['phrase'],
                 'position' => $row['position'],
-                'series' => $buckets->seriesFromMonthly($monthlyByName[$row['phrase']] ?? [], $empty, $sumTotal, $requireComplete),
+                'series' => $buckets->seriesFromMonthly($monthlyByName[$row['phrase']] ?? [], $empty, $sumTotal),
             ],
             $pairRows,
         );
@@ -814,55 +803,6 @@ class ReportDataProvider implements ReportDataProviderInterface
         }
 
         return $buckets->seriesFromMonthly($shareByMonth, '-', false);
-    }
-
-    /**
-     * @param  list<YandexMetrikaSearchEngineGoal>  $stats
-     * @param  list<int>  $selectedGoalIds
-     * @return array<string, array<string, int>>
-     */
-    private function goalMonthlyByName(array $stats, string $engine, array $selectedGoalIds): array
-    {
-        $selected = array_fill_keys($selectedGoalIds, true);
-        $monthly = [];
-
-        foreach ($stats as $item) {
-            if ($item->getSearchEngine() !== $engine || ! isset($selected[$item->getGoalId()])) {
-                continue;
-            }
-
-            $name = trim($item->getGoalName());
-            if ($name === '') {
-                $name = 'Цель '.$item->getGoalId();
-            }
-
-            $month = $item->getMonth()->format('Y-m');
-            $monthly[$name][$month] = ($monthly[$name][$month] ?? 0) + $item->getConversions();
-        }
-
-        return $monthly;
-    }
-
-    /**
-     * @param  list<YandexMetrikaSearchEngineGoal>  $stats
-     * @param  list<int>  $selectedGoalIds
-     * @return array<string, int>
-     */
-    private function goalMonthlyTotals(array $stats, string $engine, array $selectedGoalIds): array
-    {
-        $selected = array_fill_keys($selectedGoalIds, true);
-        $monthly = [];
-
-        foreach ($stats as $item) {
-            if ($item->getSearchEngine() !== $engine || ! isset($selected[$item->getGoalId()])) {
-                continue;
-            }
-
-            $month = $item->getMonth()->format('Y-m');
-            $monthly[$month] = ($monthly[$month] ?? 0) + $item->getConversions();
-        }
-
-        return $monthly;
     }
 
     /**
