@@ -116,8 +116,7 @@
         'counter_id' => (string) $getSetting('counter_id', ''),
         'counter_domain' => (string) $getSetting('counter_domain', ''),
         'counter_time_zone' => (string) $getSetting('counter_time_zone', ''),
-        'attribution_model' => (string) ($getSetting('attribution_model', YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL)
-            ?: YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
+        'attribution_model' => AttributionModel::normalize($getSetting('attribution_model'))->value,
         'data_mode' => (string) ($getSetting('data_mode', YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE)
             ?: YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
         'filters' => [

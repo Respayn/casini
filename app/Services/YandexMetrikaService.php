@@ -6,6 +6,7 @@ use App\Contracts\YandexMetrikaClientInterface;
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
 use App\Data\YandexMetrika\GoalDTO;
 use App\Data\YandexMetrika\VisitReportDTO;
+use App\Enums\AttributionModel;
 use App\Enums\YandexMetrikaSearchEngine;
 use App\Factories\YandexMetrikaClientFactory;
 use App\Repositories\AgencyRepository;
@@ -854,10 +855,7 @@ class YandexMetrikaService
      */
     private function applyReportAttribution(array $params, string $attributionModel): array
     {
-        $attribution = trim($attributionModel);
-        if ($attribution !== '') {
-            $params['attribution'] = $attribution;
-        }
+        $params['attribution'] = AttributionModel::normalize($attributionModel)->value;
 
         return $params;
     }

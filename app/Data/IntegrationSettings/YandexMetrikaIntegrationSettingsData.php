@@ -2,6 +2,7 @@
 
 namespace App\Data\IntegrationSettings;
 
+use App\Enums\AttributionModel;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Crypt;
 use Src\Domain\ValueObjects\ProjectType;
@@ -11,7 +12,7 @@ class YandexMetrikaIntegrationSettingsData extends IntegrationSettingsData
 {
     public const DEFAULT_DATA_MODE = 'without_robots';
 
-    public const DEFAULT_ATTRIBUTION_MODEL = 'automatic';
+    public const DEFAULT_ATTRIBUTION_MODEL = AttributionModel::AUTOMATIC->value;
 
     public const GOALS_METRIC_GOAL_REACHES = 'goal_reaches';
 
@@ -168,7 +169,7 @@ class YandexMetrikaIntegrationSettingsData extends IntegrationSettingsData
         $data->encryptedRefreshToken = filled($refreshToken) ? Crypt::encryptString((string) $refreshToken) : null;
         $data->tokenExpiresAt = $settings->get('token_expires_at');
         $data->goals = self::normalizeGoalIds($settings->get('goals', []));
-        $data->attributionModel = (string) $settings->get('attribution_model', self::DEFAULT_ATTRIBUTION_MODEL);
+        $data->attributionModel = AttributionModel::normalize($settings->get('attribution_model'))->value;
         $data->dataMode = (string) $settings->get('data_mode', self::DEFAULT_DATA_MODE);
         $data->filters = array_merge(
             [

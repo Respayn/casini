@@ -443,7 +443,7 @@ Legacy `account_id` (раньше ошибочно писался `client_id` OA
 | `sync_enabled_at` | дата включения синхронизации | — |
 | `counter_id` / `counter_domain` | выбранный счётчик | — |
 | `counter_time_zone` | IANA-пояс счётчика (`time_zone_name` из Management API) | — |
-| `attribution_model` | значение из справочника `AttributionModel` (в API — `trim`) | `automatic` |
+| `attribution_model` | актуальный код из `AttributionModel`; старые коды сопоставляются с аналогами при чтении, сохранении и запросе к API | `automatic` |
 | `data_mode` | `without_robots` / `with_robots` | `without_robots` |
 | `filters.entry_page` | текст фильтра страницы входа (`!` = исключение) | `null` |
 | `filters.last_search_phrase` | последняя значимая поисковая фраза | `null` |
@@ -605,7 +605,7 @@ Legacy `account_id` (раньше ошибочно писался `client_id` OA
 
 - группировка: `ym:s:goal` (один месяц) или `ym:s:goal,ym:s:month` (несколько месяцев) — как preset `conversion` ([отчёт «Конверсии»](https://yandex.ru/support/metrica/ru/reports/conversion.html));
 - метрики: `ym:s:goal{ID}reaches` по выбранным целям;
-- атрибуция на итог цели не влияет (проверено: automatic/lastsign/last/first дают одно число);
+- в запрос передаётся актуальный код атрибуции из настроек проекта;
 - в ответе оставляем только строки с `dimensions[0].id` из выбранных целей;
 - имя цели из `dimensions[0].name`;
 - фильтры этапа 2, timezone, attribution — как обычно.

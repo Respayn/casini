@@ -121,7 +121,7 @@ class YandexMetrikaModalTest extends TestCase
                 'counter_id' => 12345678,
                 'counter_domain' => 'example.ru',
                 'counter_time_zone' => 'Asia/Yekaterinburg',
-                'attribution_model' => AttributionModel::AUTOMATIC->value,
+                'attribution_model' => ' lastsign ',
                 'data_mode' => 'without_robots',
                 'filters' => [
                     'entry_page' => '!*promo*',
@@ -144,7 +144,7 @@ class YandexMetrikaModalTest extends TestCase
             ->assertSet("integrationSettings.{$integration->id}.isEnabled", true)
             ->assertSet("integrationSettings.{$integration->id}.settings.counter_id", 12345678)
             ->assertSet("integrationSettings.{$integration->id}.settings.counter_time_zone", 'Asia/Yekaterinburg')
-            ->assertSet("integrationSettings.{$integration->id}.settings.attribution_model", 'automatic')
+            ->assertSet("integrationSettings.{$integration->id}.settings.attribution_model", 'cross_device_last_significant')
             ->assertSet("integrationSettings.{$integration->id}.settings.data_mode", 'without_robots')
             ->assertSet("integrationSettings.{$integration->id}.settings.filters.entry_page", '!*promo*')
             ->assertSet("integrationSettings.{$integration->id}.settings.reports.goals_utm", true)
@@ -348,11 +348,43 @@ class YandexMetrikaModalTest extends TestCase
     #[Test]
     public function test_attribution_options_use_dictionary_labels(): void
     {
-        $labels = array_column(AttributionModel::options(), 'label');
+        $this->assertSame([
+            ['value' => 'cross_device_first', 'label' => 'Первый переход (кросс-девайс)'],
+            ['value' => 'last', 'label' => 'Последний переход'],
+            ['value' => 'cross_device_last_significant', 'label' => 'Последний значимый переход (кросс-девайс)'],
+            ['value' => 'automatic', 'label' => 'Автоматическая атрибуция'],
+        ], AttributionModel::options());
+    }
 
-        $this->assertContains('Автоматическая атрибуция', $labels);
-        $this->assertContains('Последний переход из Директа', $labels);
-        $this->assertSame('last_yandex_direct_click', AttributionModel::options()[3]['value']);
+    #[Test]
+    public function test_legacy_attribution_is_rendered_as_the_current_model(): void
+    {
+        $component = Livewire::actingAs($this->createUserWithAgency())
+            ->test('pages::system-settings.client-project-form')
+            ->call('selectIntegration', 'yandex_metrika')
+            ->set('selectedIntegration.settings.attribution_model', ' lastsign ');
+
+        $this->assertStringContainsString(
+            'attribution_model\u0022:\u0022cross_device_last_significant',
+            $component->html(),
+        );
+    }
+
+    #[Test]
+    public function test_normalizes_all_legacy_attribution_codes(): void
+    {
+        foreach ([
+            ' first ' => AttributionModel::CROSS_DEVICE_FIRST,
+            'lastsign' => AttributionModel::CROSS_DEVICE_LAST_SIGNIFICANT,
+            'last_yandex_direct_click ' => AttributionModel::AUTOMATIC,
+            'cross_device_last_yandex_direct_click' => AttributionModel::AUTOMATIC,
+            ' last ' => AttributionModel::LAST,
+            'invalid' => AttributionModel::AUTOMATIC,
+            '' => AttributionModel::AUTOMATIC,
+        ] as $legacy => $current) {
+            $this->assertSame($current, AttributionModel::normalize($legacy));
+        }
+        $this->assertSame(AttributionModel::AUTOMATIC, AttributionModel::normalize(null));
     }
 
     #[Test]

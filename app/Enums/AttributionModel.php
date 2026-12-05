@@ -4,20 +4,30 @@ namespace App\Enums;
 
 enum AttributionModel: string
 {
-    case FIRST = 'first';
+    case CROSS_DEVICE_FIRST = 'cross_device_first';
     case LAST = 'last';
-    case LASTSIGN = 'lastsign';
-    case LAST_YANDEX_DIRECT_CLICK = 'last_yandex_direct_click ';
+    case CROSS_DEVICE_LAST_SIGNIFICANT = 'cross_device_last_significant';
     case AUTOMATIC = 'automatic';
 
     public function label(): string
     {
         return match ($this) {
-            self::FIRST => 'Первый источник',
-            self::LAST => 'Последний источник',
-            self::LASTSIGN => 'Последний значимый источник',
-            self::LAST_YANDEX_DIRECT_CLICK => 'Последний переход из Директа',
-            self::AUTOMATIC => 'Автоматическая атрибуция'
+            self::CROSS_DEVICE_FIRST => 'Первый переход (кросс-девайс)',
+            self::LAST => 'Последний переход',
+            self::CROSS_DEVICE_LAST_SIGNIFICANT => 'Последний значимый переход (кросс-девайс)',
+            self::AUTOMATIC => 'Автоматическая атрибуция',
+        };
+    }
+
+    public static function normalize(mixed $value): self
+    {
+        $code = is_string($value) ? trim($value) : '';
+
+        return match ($code) {
+            'first' => self::CROSS_DEVICE_FIRST,
+            'lastsign' => self::CROSS_DEVICE_LAST_SIGNIFICANT,
+            'last_yandex_direct_click', 'cross_device_last_yandex_direct_click' => self::AUTOMATIC,
+            default => self::tryFrom($code) ?? self::AUTOMATIC,
         };
     }
 
@@ -28,7 +38,7 @@ enum AttributionModel: string
     {
         return array_map(
             fn (self $model) => [
-                'value' => trim($model->value),
+                'value' => $model->value,
                 'label' => $model->label(),
             ],
             self::cases()

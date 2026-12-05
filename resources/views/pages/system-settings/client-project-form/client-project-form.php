@@ -8,6 +8,7 @@ use App\Data\ProjectData;
 use App\Data\ProjectForm\ProjectIntegrationData;
 use App\Data\ProjectUtmMappingData;
 use App\Data\UserData;
+use App\Enums\AttributionModel;
 use App\Enums\IntegrationCategory;
 use App\Exceptions\CallibriApiException;
 use App\Factories\IntegrationSettingsFactory;
@@ -978,6 +979,9 @@ class extends Component
             $projectType = (string) $this->clientProjectForm->projectType;
             $reports = YandexMetrikaIntegrationSettingsData::reportsPackageFor($projectType);
             $projectIntegrationData->settings['reports'] = $reports;
+            $projectIntegrationData->settings['attribution_model'] = AttributionModel::normalize(
+                $projectIntegrationData->settings['attribution_model'] ?? null
+            )->value;
             $projectIntegrationData->settings['goals_count_source'] = YandexMetrikaIntegrationSettingsData::normalizeGoalsCountSource(
                 $projectIntegrationData->settings['goals_count_source'] ?? null
             );

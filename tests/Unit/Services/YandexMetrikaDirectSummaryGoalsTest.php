@@ -164,9 +164,10 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
             [111],
             null,
             YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
-            'automatic'
+            ' last_yandex_direct_click '
         );
 
+        $this->assertSame('automatic', $captured['attribution']);
         $this->assertSame('ym:s:goal111reaches', $captured['metrics']);
         $this->assertSame('ym:s:goal,ym:s:<attribution>DirectClickOrder', $captured['dimensions']);
         $this->assertStringContainsString('ym:s:<attribution>DirectClickOrder!n', (string) $captured['filters']);
