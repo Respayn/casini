@@ -5,6 +5,7 @@ namespace Tests\Feature\Livewire;
 use App\Data\Channels\ChannelReportQueryData;
 use App\Data\TableReportColumnData;
 use App\Enums\ChannelReportGrouping;
+use App\Models\Agency;
 use App\Services\AgencyReportViewSettingsService;
 use DateTimeImmutable;
 use Illuminate\Database\Schema\Blueprint;
@@ -203,37 +204,41 @@ class ReportGroupingAndColumnsTest extends TestCase
 
     public function test_partial_save_does_not_overwrite_concurrent_agency_field(): void
     {
+        $agencyId = Agency::factory()->create()->id;
         $service = app(AgencyReportViewSettingsService::class);
         $repo = app(\App\Repositories\AgencyReportViewSettingsRepository::class);
 
         // В одной вкладке сохранили группировку 'clients', в другой меняем только round_kopecks = false.
-        $service->save(grouping: 'clients', agencyId: 55);
-        $service->save(roundKopecks: false, agencyId: 55);
-        $this->assertSame(['grouping' => 'clients', 'round_kopecks' => false], $repo->get(55));
+        $service->save(grouping: 'clients', agencyId: $agencyId);
+        $service->save(roundKopecks: false, agencyId: $agencyId);
+        $this->assertSame(['grouping' => 'clients', 'round_kopecks' => false], $repo->get($agencyId));
 
         // Обратный порядок: меняем только группировку на 'project_type'.
-        $service->save(grouping: 'project_type', agencyId: 55);
-        $this->assertSame(['grouping' => 'project_type', 'round_kopecks' => false], $repo->get(55));
+        $service->save(grouping: 'project_type', agencyId: $agencyId);
+        $this->assertSame(['grouping' => 'project_type', 'round_kopecks' => false], $repo->get($agencyId));
     }
 
     public function test_agency_without_row_does_not_inherit_user_personal_grouping(): void
     {
+        $agencyId = Agency::factory()->create()->id;
         $service = app(AgencyReportViewSettingsService::class);
-        $service->save(grouping: 'clients', roundKopecks: false, agencyId: 71);
+        $service->save(grouping: 'clients', roundKopecks: false, agencyId: $agencyId);
 
-        session(['current_agency_id' => 71]);
-        $service->syncSessionFromAgency(71);
-        $this->assertSame('clients', \App\Support\SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, 71));
+        session(['current_agency_id' => $agencyId]);
+        $service->syncSessionFromAgency($agencyId);
+        $this->assertSame('clients', \App\Support\SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $agencyId));
 
-        // Переходим на агентство 72 без записи в БД — даже если передан default 'none', оно не наследует 'clients'.
-        session(['current_agency_id' => 72]);
-        $service->syncSessionFromAgency(72);
-        $this->assertSame('none', \App\Support\SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, 72));
-        $this->assertTrue(\App\Support\SharedProductFilters::roundKopecks(72));
+        // Агентство без записи настроек не наследует группировку 'clients'.
+        $otherAgencyId = Agency::factory()->create()->id;
+        session(['current_agency_id' => $otherAgencyId]);
+        $service->syncSessionFromAgency($otherAgencyId);
+        $this->assertSame('none', \App\Support\SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $otherAgencyId));
+        $this->assertTrue(\App\Support\SharedProductFilters::roundKopecks($otherAgencyId));
     }
 
     public function test_statistics_partial_modal_save_preserves_other_agency_fields(): void
     {
+        $agencyId = Agency::factory()->create()->id;
         if (! Schema::hasTable('statistics_report_agency_settings')) {
             Schema::create('statistics_report_agency_settings', function (Blueprint $table) {
                 $table->id();
@@ -247,21 +252,21 @@ class ReportGroupingAndColumnsTest extends TestCase
         $repo = app(\App\Repositories\StatisticsReportAgencySettingsRepository::class);
 
         $base = \App\Data\Statistics\StatisticsReportQueryData::create();
-        $service->saveAgencyModalSettings($base, 88);
+        $service->saveAgencyModalSettings($base, $agencyId);
 
         // Вторая вкладка выключает treatMissingPlanAsUnmet = 'N'.
         $tab2Orig = clone $base;
         $tab2Next = clone $base;
         $tab2Next->treatMissingPlanAsUnmet = 'N';
-        $service->saveAgencyModalSettings($tab2Next, 88, $tab2Orig);
+        $service->saveAgencyModalSettings($tab2Next, $agencyId, $tab2Orig);
 
         // Первая вкладка меняет только grouping = 'clients' при старом treatMissingPlanAsUnmet = 'Y'.
         $tab1Orig = clone $base;
         $tab1Next = clone $base;
         $tab1Next->grouping = ChannelReportGrouping::CLIENTS;
-        $service->saveAgencyModalSettings($tab1Next, 88, $tab1Orig);
+        $service->saveAgencyModalSettings($tab1Next, $agencyId, $tab1Orig);
 
-        $saved = $repo->get(88);
+        $saved = $repo->get($agencyId);
         $this->assertSame('clients', $saved['grouping'] ?? null);
         $this->assertSame('N', $saved['treatMissingPlanAsUnmet'] ?? null);
         $this->assertSame('N', $tab1Next->treatMissingPlanAsUnmet);
@@ -269,6 +274,7 @@ class ReportGroupingAndColumnsTest extends TestCase
 
     public function test_statistics_rebuilds_columns_on_db_detail_level_and_keeps_agency_grouping(): void
     {
+        $agencyId = Agency::factory()->create()->id;
         if (! Schema::hasTable('statistics_report_agency_settings')) {
             Schema::create('statistics_report_agency_settings', function (Blueprint $table) {
                 $table->id();
@@ -286,11 +292,11 @@ class ReportGroupingAndColumnsTest extends TestCase
             \App\Domain\Statistics\Enums\StatisticsReportDetailLevel::BY_MONTH,
         );
         $tab2->grouping = ChannelReportGrouping::NONE;
-        $statisticsService->saveAgencyModalSettings($tab2, 89);
+        $statisticsService->saveAgencyModalSettings($tab2, $agencyId);
 
-        // В Отчётах включили общую группировку 'clients' для агентства 89.
-        $agencyViewService->save(grouping: 'clients', roundKopecks: false, agencyId: 89);
-        $agencyViewService->syncSessionFromAgency(89);
+        // В Отчётах включили общую группировку 'clients'.
+        $agencyViewService->save(grouping: 'clients', roundKopecks: false, agencyId: $agencyId);
+        $agencyViewService->syncSessionFromAgency($agencyId);
 
         // Первая вкладка открыта с BY_WEEK и меняет только округление;
         // после saveAgencyModalSettings detailLevel становится BY_MONTH, а общая группировка остаётся 'clients'.
@@ -300,11 +306,11 @@ class ReportGroupingAndColumnsTest extends TestCase
         $tab1Orig->grouping = ChannelReportGrouping::CLIENTS;
         $tab1Next = clone $tab1Orig;
 
-        $statisticsService->saveAgencyModalSettings($tab1Next, 89, $tab1Orig);
+        $statisticsService->saveAgencyModalSettings($tab1Next, $agencyId, $tab1Orig);
         $this->assertSame(\App\Domain\Statistics\Enums\StatisticsReportDetailLevel::BY_MONTH, $tab1Next->detailLevel);
 
         $resolvedGrouping = ChannelReportGrouping::from(
-            \App\Support\SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, 89),
+            \App\Support\SharedProductFilters::resolveGrouping(ChannelReportGrouping::NONE->value, $agencyId),
         );
         $this->assertSame(ChannelReportGrouping::CLIENTS, $resolvedGrouping);
     }

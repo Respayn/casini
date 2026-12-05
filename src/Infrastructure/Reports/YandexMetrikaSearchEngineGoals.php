@@ -2,6 +2,8 @@
 
 namespace Src\Infrastructure\Reports;
 
+use Src\Domain\Reports\ReportPeriodBuckets;
+use Src\Domain\ValueObjects\DateTimeRange;
 use Src\Domain\YandexMetrika\YandexMetrikaSearchEngineGoal;
 
 final class YandexMetrikaSearchEngineGoals
@@ -29,96 +31,60 @@ final class YandexMetrikaSearchEngineGoals
     /**
      * @param  list<YandexMetrikaSearchEngineGoal>  $stats
      * @param  list<int>  $selectedGoalIds
-     * @return list<array{name: string, value: int}>
+     * @return array{pairs: list<array{phrase: string, position: string, series: list<string>}>, total: string, series: list<string>}
      */
-    public static function rows(array $stats, string $engine, array $selectedGoalIds): array
+    public static function summarize(array $stats, string $engine, array $selectedGoalIds, DateTimeRange $period, ReportPeriodBuckets $buckets): array
     {
-        if ($selectedGoalIds === []) {
-            return [];
+        $selected = array_fill_keys($selectedGoalIds, []);
+        $monthKeys = $period->monthKeys();
+        $months = array_fill_keys($monthKeys, []);
+        $labels = [];
+        foreach ($stats as $row) {
+            $goalId = $row->getGoalId();
+            $month = $row->getMonth()->format('Y-m');
+            if ($row->getSearchEngine() !== $engine || ! isset($selected[$goalId], $months[$month])) {
+                continue;
+            }
+
+            $selected[$goalId][$month] = $row->getConversions();
+            $months[$month][$goalId] = $row->getConversions();
+
+            $name = trim($row->getGoalName());
+            if ($name !== '' && (! isset($labels[$goalId]) || $month > $labels[$goalId]['month'])) {
+                $labels[$goalId] = ['month' => $month, 'name' => $name];
+            }
         }
 
-        $selected = array_fill_keys($selectedGoalIds, true);
-        $aggregated = [];
         $names = [];
-
-        foreach ($stats as $item) {
-            if ($item->getSearchEngine() !== $engine) {
-                continue;
-            }
-
-            $goalId = $item->getGoalId();
-            if (! isset($selected[$goalId])) {
-                continue;
-            }
-
-            $aggregated[$goalId] = ($aggregated[$goalId] ?? 0) + $item->getConversions();
-            $name = trim($item->getGoalName());
-            if ($name !== '') {
-                $names[$goalId] = $name;
-            }
+        foreach ($selected as $goalId => $values) {
+            $names[$goalId] = $labels[$goalId]['name'] ?? 'Цель '.$goalId;
         }
+        $nameCounts = array_count_values($names);
 
-        foreach ($selectedGoalIds as $goalId) {
-            if (! isset($aggregated[$goalId])) {
-                $aggregated[$goalId] = 0;
-            }
-            if (! isset($names[$goalId])) {
-                $names[$goalId] = 'Цель '.$goalId;
-            }
-        }
-
-        $rows = [];
-        foreach ($aggregated as $goalId => $value) {
-            $rows[] = [
-                'name' => $names[$goalId],
-                'value' => $value,
-                'goal_id' => $goalId,
+        $pairs = [];
+        foreach ($selected as $goalId => $values) {
+            $name = $names[$goalId];
+            $pairs[] = [
+                'phrase' => $nameCounts[$name] > 1 ? $name.' (#'.$goalId.')' : $name,
+                'position' => $monthKeys !== [] && count($values) === count($monthKeys) ? (string) array_sum($values) : '',
+                'series' => $buckets->seriesFromMonthly($values, '', true, requireComplete: true),
             ];
         }
+        usort($pairs, static fn (array $a, array $b): int => (int) ($a['position'] === '') <=> (int) ($b['position'] === '')
+            ?: (int) $b['position'] <=> (int) $a['position']
+            ?: strcasecmp($a['phrase'], $b['phrase']));
 
-        usort(
-            $rows,
-            static function (array $left, array $right): int {
-                $byValue = $right['value'] <=> $left['value'];
-                if ($byValue !== 0) {
-                    return $byValue;
-                }
-
-                return strcasecmp($left['name'], $right['name']);
+        $totals = [];
+        foreach ($months as $month => $values) {
+            if ($selected !== [] && count($values) === count($selected)) {
+                $totals[$month] = array_sum($values);
             }
-        );
+        }
 
-        return array_map(
-            static fn (array $row): array => [
-                'name' => $row['name'],
-                'value' => $row['value'],
-            ],
-            $rows
-        );
-    }
-
-    /**
-     * @param  list<YandexMetrikaSearchEngineGoal>  $stats
-     * @param  list<int>  $selectedGoalIds
-     * @return list<array{phrase: string, position: string}>
-     */
-    public static function pairRows(array $stats, string $engine, array $selectedGoalIds): array
-    {
-        return array_map(
-            static fn (array $row): array => [
-                'phrase' => $row['name'],
-                'position' => (string) $row['value'],
-            ],
-            self::rows($stats, $engine, $selectedGoalIds),
-        );
-    }
-
-    /**
-     * @param  list<YandexMetrikaSearchEngineGoal>  $stats
-     * @param  list<int>  $selectedGoalIds
-     */
-    public static function total(array $stats, string $engine, array $selectedGoalIds): int
-    {
-        return array_sum(array_column(self::rows($stats, $engine, $selectedGoalIds), 'value'));
+        return [
+            'pairs' => $pairs,
+            'total' => $monthKeys !== [] && count($totals) === count($monthKeys) ? (string) array_sum($totals) : '',
+            'series' => $buckets->seriesFromMonthly($totals, '', true, requireComplete: true),
+        ];
     }
 }

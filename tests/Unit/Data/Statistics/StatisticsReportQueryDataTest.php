@@ -133,7 +133,7 @@ class StatisticsReportQueryDataTest extends TestCase
         $this->assertTrue($hydrated->includeVat);
         $this->assertTrue($hydrated->showInactive);
         $this->assertSame('N', $hydrated->accumulateData);
-        $this->assertSame('2026-07-01', $hydrated->dateFrom->toDateString());
+        $this->assertSame('2026-08-01', $hydrated->dateFrom->toDateString());
         $this->assertSame('2026-08-01', $hydrated->dateTo->toDateString());
         $this->assertTrue(
             $hydrated->columns->contains(fn ($column) => $column->field === 'project-type')
@@ -141,14 +141,13 @@ class StatisticsReportQueryDataTest extends TestCase
 
         $hydratedKpi = $hydrated->columns->first(fn ($column) => $column->field === 'kpi');
         $this->assertFalse($hydratedKpi->isVisible);
-        $this->assertSame(0, $hydratedKpi->order);
 
         $factFields = $hydrated->columns
             ->filter(fn ($column) => $column->component === 'fact')
             ->pluck('field')
             ->values()
             ->all();
-        $this->assertSame(['month_0', 'month_1'], $factFields);
+        $this->assertSame(['month_0'], $factFields);
     }
 
     public function test_apply_saved_prefs_keeps_trailing_columns_after_days_when_fact_schema_changes(): void

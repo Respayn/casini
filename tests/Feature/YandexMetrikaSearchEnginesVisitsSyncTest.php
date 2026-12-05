@@ -6,10 +6,14 @@ use App\Models\Integration;
 use App\Models\IntegrationProject;
 use App\Models\Project;
 use App\Models\YandexMetrikaSearchEnginesStats;
+use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use App\Services\YandexMetrikaService;
 use Database\Seeders\IntegrationSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Carbon;
 use PHPUnit\Framework\Attributes\Test;
+use RuntimeException;
+use Src\Domain\YandexMetrika\YandexMetrikaSearchEnginesStats as SearchFact;
 use Tests\TestCase;
 
 class YandexMetrikaSearchEnginesVisitsSyncTest extends TestCase
@@ -57,6 +61,7 @@ class YandexMetrikaSearchEnginesVisitsSyncTest extends TestCase
 
         $this->assertSame(1, YandexMetrikaSearchEnginesStats::query()
             ->where('project_id', $project->id)
+            ->where('search_engine', '!=', SearchFact::COVERAGE_ENGINE)
             ->count());
 
         $yandex = YandexMetrikaSearchEnginesStats::query()
@@ -66,6 +71,44 @@ class YandexMetrikaSearchEnginesVisitsSyncTest extends TestCase
 
         $this->assertSame(42, $yandex->visits);
         $this->assertSame(0, $yandex->conversions);
+    }
+
+    public function test_failed_sync_preserves_previous_visits_and_successful_empty_sync_records_zero(): void
+    {
+        $project = Project::factory()->create();
+        $row = YandexMetrikaSearchEnginesStats::query()->create([
+            'project_id' => $project->id,
+            'search_engine' => 'yandex',
+            'month' => '2026-11-10',
+            'grain' => 'day',
+            'visits' => 23,
+            'conversions' => 17,
+        ]);
+        $this->mock(YandexMetrikaService::class, function ($mock): void {
+            $mock->shouldReceive('setupClientFromSettings');
+            $mock->shouldReceive('fetchSearchEnginesVisitsStats')->once()->ordered()->andThrow(new RuntimeException('API unavailable'));
+            $mock->shouldReceive('fetchSearchEnginesVisitsStats')->once()->ordered()->andReturn([]);
+        });
+
+        $sync = app(YandexMetrikaReportsSync::class);
+        $day = Carbon::parse('2026-11-10');
+        try {
+            $sync->syncReport($project->id, [], YandexMetrikaReportsSync::VISITS_SEARCH_ENGINES, $day, $day);
+            $this->fail('Expected API error');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('API unavailable', $exception->getMessage());
+        }
+        $this->assertSame(23, $row->refresh()->visits);
+
+        $sync->syncReport($project->id, [], YandexMetrikaReportsSync::VISITS_SEARCH_ENGINES, $day, $day);
+        $this->assertSame(0, $row->refresh()->visits);
+        $this->assertSame(17, $row->conversions);
+        $this->assertDatabaseHas('yandex_metrika_search_engines_stats', [
+            'project_id' => $project->id,
+            'search_engine' => SearchFact::COVERAGE_ENGINE,
+            'visits_collected' => true,
+            'visits' => 0,
+        ]);
     }
 
     #[Test]

@@ -2,6 +2,9 @@
 
 namespace Src\Infrastructure\Reports;
 
+use DateTimeImmutable;
+use Src\Domain\ValueObjects\DateTimeRange;
+use Src\Domain\YandexMetrika\SearchEngineMonthlyFacts;
 use Src\Domain\YandexMetrika\YandexMetrikaSearchEnginesStats;
 
 final class YandexMetrikaSearchVisits
@@ -9,28 +12,22 @@ final class YandexMetrikaSearchVisits
     /**
      * Сумма переходов из отчёта «Поисковые системы» за период.
      * Нулевые visits (строки целей в той же таблице) в сумму не входят.
+     * Есть дневные строки - только они; иначе старый месячный grain=month.
      *
      * @param  list<YandexMetrikaSearchEnginesStats>  $stats
      * @return array{yandex: int, google: int, other: int, total: int}
      */
-    public static function totals(array $stats): array
+    public static function totals(array $stats, ?DateTimeRange $period = null): array
     {
         $yandex = 0;
         $google = 0;
-        $other = 0;
-
-        foreach ($stats as $item) {
-            $visits = $item->getVisits();
-            if ($visits <= 0) {
-                continue;
-            }
-
-            match ($item->getSearchEngine()) {
-                'yandex' => $yandex += $visits,
-                'google' => $google += $visits,
-                default => $other += $visits,
-            };
+        $total = 0;
+        foreach (self::monthly($stats, $period) as $engines) {
+            $yandex += $engines['yandex'] ?? 0;
+            $google += $engines['google'] ?? 0;
+            $total += array_sum($engines);
         }
+        $other = $total - $yandex - $google;
 
         return [
             'yandex' => $yandex,
@@ -38,6 +35,17 @@ final class YandexMetrikaSearchVisits
             'other' => $other,
             'total' => $yandex + $google + $other,
         ];
+    }
+
+    public static function monthly(array $stats, ?DateTimeRange $period, string $metric = 'visits'): array
+    {
+        return SearchEngineMonthlyFacts::byMonth(
+            $stats,
+            $metric,
+            $period?->start ?? new DateTimeImmutable('0001-01-01'),
+            $period?->end ?? new DateTimeImmutable('9999-12-31'),
+            requireFullMonths: $period !== null,
+        );
     }
 
     /**
@@ -56,19 +64,20 @@ final class YandexMetrikaSearchVisits
      * @param  list<YandexMetrikaSearchEnginesStats>  $stats
      * @return array<string, string>
      */
-    public static function tagValues(array $stats, int $plan = 0): array
+    public static function tagValues(array $stats, int $plan = 0, ?DateTimeRange $period = null): array
     {
-        $totals = self::totals($stats);
+        $totals = self::totals($stats, $period);
         $fact = $totals['total'];
+        $missing = $period !== null && array_diff($period->monthKeys(), array_keys(self::monthly($stats, $period))) !== [];
 
         return [
-            'ym.search_visits.yandex' => (string) $totals['yandex'],
-            'ym.search_visits.google' => (string) $totals['google'],
-            'ym.search_visits.other' => (string) $totals['other'],
-            'ym.search_visits.total' => (string) $fact,
+            'ym.search_visits.yandex' => $missing ? '' : (string) $totals['yandex'],
+            'ym.search_visits.google' => $missing ? '' : (string) $totals['google'],
+            'ym.search_visits.other' => $missing ? '' : (string) $totals['other'],
+            'ym.search_visits.total' => $missing ? '' : (string) $fact,
             'ym.search_visits.plan' => (string) $plan,
-            'ym.search_visits.fact' => (string) $fact,
-            'ym.search_visits.performance' => self::performancePercent($fact, $plan),
+            'ym.search_visits.fact' => $missing ? '' : (string) $fact,
+            'ym.search_visits.performance' => $missing ? '' : self::performancePercent($fact, $plan),
         ];
     }
 }

@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Services;
 
+use App\Models\Agency;
 use App\Repositories\AgencyReportViewSettingsRepository;
 use App\Services\AgencyReportViewSettingsService;
 use App\Support\SharedProductFilters;
@@ -17,6 +18,10 @@ class AgencyReportViewSettingsServiceTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        if (! Schema::hasTable('agencies')) {
+            $this->markTestSkipped('Нет таблицы agencies');
+        }
 
         if (! Schema::hasTable('agency_report_view_settings')) {
             Schema::create('agency_report_view_settings', function (Blueprint $table) {
@@ -35,75 +40,78 @@ class AgencyReportViewSettingsServiceTest extends TestCase
 
     public function test_save_and_get_merge_partial_fields(): void
     {
+        $agencyId = Agency::factory()->create()->id;
         $repository = new AgencyReportViewSettingsRepository;
         $service = new AgencyReportViewSettingsService($repository);
 
-        $service->save(grouping: 'clients', roundKopecks: false, agencyId: 1);
+        $service->save(grouping: 'clients', roundKopecks: false, agencyId: $agencyId);
 
         $this->assertSame(
             ['grouping' => 'clients', 'round_kopecks' => false],
-            $repository->get(1),
+            $repository->get($agencyId),
         );
 
-        $service->save(grouping: 'project_type', agencyId: 1);
+        $service->save(grouping: 'project_type', agencyId: $agencyId);
 
         $this->assertSame(
             ['grouping' => 'project_type', 'round_kopecks' => false],
-            $repository->get(1),
+            $repository->get($agencyId),
         );
     }
 
     public function test_sync_session_from_agency_overwrites_session(): void
     {
+        $agencyId = Agency::factory()->create()->id;
         $repository = new AgencyReportViewSettingsRepository;
         $service = new AgencyReportViewSettingsService($repository);
 
         SharedProductFilters::rememberGrouping('none');
         SharedProductFilters::rememberRoundKopecks(true);
 
-        $service->save(grouping: 'clients', roundKopecks: false, agencyId: 7);
-        $service->syncSessionFromAgency(7);
+        $service->save(grouping: 'clients', roundKopecks: false, agencyId: $agencyId);
+        $service->syncSessionFromAgency($agencyId);
 
-        $this->assertSame('clients', SharedProductFilters::resolveGrouping('none', 7));
-        $this->assertFalse(SharedProductFilters::roundKopecks(7));
+        $this->assertSame('clients', SharedProductFilters::resolveGrouping('none', $agencyId));
+        $this->assertFalse(SharedProductFilters::roundKopecks($agencyId));
     }
 
     public function test_sync_isolates_session_across_agencies_when_no_row(): void
     {
+        $agencyId = Agency::factory()->create()->id;
+        $otherAgencyId = Agency::factory()->create()->id;
         $repository = new AgencyReportViewSettingsRepository;
         $service = new AgencyReportViewSettingsService($repository);
 
-        session(['current_agency_id' => 10]);
-        $service->save(grouping: 'clients', roundKopecks: false, agencyId: 10);
-        $service->syncSessionFromAgency(10);
-        $this->assertSame('clients', SharedProductFilters::resolveGrouping('none', 10));
-        $this->assertFalse(SharedProductFilters::roundKopecks(10));
+        session(['current_agency_id' => $agencyId]);
+        $service->save(grouping: 'clients', roundKopecks: false, agencyId: $agencyId);
+        $service->syncSessionFromAgency($agencyId);
+        $this->assertSame('clients', SharedProductFilters::resolveGrouping('none', $agencyId));
+        $this->assertFalse(SharedProductFilters::roundKopecks($agencyId));
 
-        // Агентство 999 без записи в БД не наследует настройки агентства 10.
-        session(['current_agency_id' => 999]);
-        $service->syncSessionFromAgency(999);
-        $this->assertSame('none', SharedProductFilters::resolveGrouping('none', 999));
-        $this->assertTrue(SharedProductFilters::roundKopecks(999));
+        session(['current_agency_id' => $otherAgencyId]);
+        $service->syncSessionFromAgency($otherAgencyId);
+        $this->assertSame('none', SharedProductFilters::resolveGrouping('none', $otherAgencyId));
+        $this->assertTrue(SharedProductFilters::roundKopecks($otherAgencyId));
 
-        // Возврат на агентство 10 сохраняет контекст агентства 10.
-        session(['current_agency_id' => 10]);
-        $service->syncSessionFromAgency(10);
-        $this->assertSame('clients', SharedProductFilters::resolveGrouping('none', 10));
-        $this->assertFalse(SharedProductFilters::roundKopecks(10));
+        session(['current_agency_id' => $agencyId]);
+        $service->syncSessionFromAgency($agencyId);
+        $this->assertSame('clients', SharedProductFilters::resolveGrouping('none', $agencyId));
+        $this->assertFalse(SharedProductFilters::roundKopecks($agencyId));
     }
 
     public function test_atomic_partial_updates_preserve_both_fields(): void
     {
+        $agencyId = Agency::factory()->create()->id;
         $repository = new AgencyReportViewSettingsRepository;
         $service = new AgencyReportViewSettingsService($repository);
 
         // Первое сохранение меняет только округление, второе — только группировку.
-        $service->save(roundKopecks: false, agencyId: 42);
-        $service->save(grouping: 'project_type', agencyId: 42);
+        $service->save(roundKopecks: false, agencyId: $agencyId);
+        $service->save(grouping: 'project_type', agencyId: $agencyId);
 
         $this->assertSame(
             ['round_kopecks' => false, 'grouping' => 'project_type'],
-            $repository->get(42),
+            $repository->get($agencyId),
         );
     }
 }

@@ -4,6 +4,7 @@ namespace App\Services\ProjectFacts;
 
 use App\Clients\Callibri\Filters\UtmFilter;
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
+use App\Enums\MetrikaStatsGrain;
 use App\Factories\CallibriFilterFactory;
 use App\Models\CallibriLead;
 use App\Repositories\CallibriLeadRepository;
@@ -14,6 +15,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Src\Domain\ValueObjects\DateTimeRange;
 use Src\Domain\YandexDirect\YandexDirectRepositoryInterface;
+use Src\Domain\YandexMetrika\SearchEngineMonthlyFacts;
 use Src\Domain\YandexMetrika\YandexMetrikaGoalDirectSummary;
 use Src\Domain\YandexMetrika\YandexMetrikaGoalUtm;
 use Src\Domain\YandexMetrika\YandexMetrikaRepositoryInterface;
@@ -138,7 +140,7 @@ class ProjectKpiFactsService
 
         $directSummaryByProject = [];
         if ($metrikaProjectIds !== []) {
-            foreach ($this->yandexMetrika->getGoalDirectSummaryStatsForProjects($metrikaProjectIds, $this->toMonthRange($from, $to)) as $row) {
+            foreach ($this->yandexMetrika->getGoalDirectSummaryStatsForProjects($metrikaProjectIds, $this->toRange($from, $to)) as $row) {
                 $directSummaryByProject[$row->getProjectId()][] = $row;
             }
         }
@@ -166,19 +168,11 @@ class ProjectKpiFactsService
                 $countSource = YandexMetrikaIntegrationSettingsData::resolveGoalsCountSource($settings);
 
                 if ($countSource === YandexMetrikaIntegrationSettingsData::GOALS_COUNT_SOURCE_DIRECT_SUMMARY) {
-                    foreach ($this->directSummaryGoalsByMonthFromRows(
+                    foreach ($this->directSummaryGoalsByDayFromRows(
                         $settings,
                         $directSummaryByProject[$projectId] ?? [],
-                    ) as $month => $conversions) {
-                        $day = Carbon::parse($month)->endOfMonth();
-                        if ($day->greaterThan($to)) {
-                            $day = $to->copy();
-                        }
-                        if ($day->lessThan($from)) {
-                            $day = $from->copy();
-                        }
-                        $key = $day->toDateString();
-                        $map[$key] = ($map[$key] ?? 0) + $conversions;
+                    ) as $day => $conversions) {
+                        $map[$day] = ($map[$day] ?? 0) + $conversions;
                     }
                 } else {
                     foreach ($this->filterMetrikaUtmGoalsFromRows($settings, $utmByProject[$projectId] ?? []) as $goal) {
@@ -209,13 +203,13 @@ class ProjectKpiFactsService
     }
 
     /**
-     * Визиты / конверсии SEO по месяцам для списка проектов.
+     * Визиты / конверсии SEO по дням для списка проектов.
      *
      * @param  list<int>  $projectIds
      * @param  'visits'|'conversions'  $column
-     * @return array<int, array<string, int>> project_id => (Y-m-01 => value)
+     * @return array<int, array<string, int>> project_id => (Y-m-d => value)
      */
-    public function seoSearchEnginesByMonthForProjects(
+    public function seoSearchEnginesByDayForProjects(
         array $projectIds,
         Carbon $from,
         Carbon $to,
@@ -228,19 +222,87 @@ class ProjectKpiFactsService
 
         $rows = $this->yandexMetrika->getSearchEnginesStatsForProjects(
             $projectIds,
-            $this->toMonthRange($from, $to),
+            $this->toRange($from, $to),
         );
 
         $map = [];
         foreach ($rows as $row) {
             /** @var YandexMetrikaSearchEnginesStats $row */
+            if ($row->getGrain() !== MetrikaStatsGrain::Day->value
+                || ($column === 'visits' ? ! $row->hasVisits() : ! $row->hasConversions())) {
+                continue;
+            }
             $projectId = $row->getProjectId();
-            $month = $row->getMonth()->format('Y-m-01');
+            $day = $row->getMonth()->format('Y-m-d');
             $value = $column === 'conversions' ? $row->getConversions() : $row->getVisits();
-            $map[$projectId][$month] = ($map[$projectId][$month] ?? 0) + $value;
+            $map[$projectId][$day] = ($map[$projectId][$day] ?? 0) + $value;
         }
 
         return $map;
+    }
+
+    /**
+     * @param  list<int>  $projectIds
+     * @param  array<string, array{0: Carbon, 1: Carbon}>  $windows
+     * @return array{visits: array<int, array<string, int>>, conversions: array<int, array<string, int>>, windows: array<int, array<string, array{visits: ?int, conversions: ?int}>>}
+     */
+    public function seoFactsForStatistics(
+        array $projectIds,
+        Carbon $from,
+        Carbon $to,
+        array $windows,
+        bool $allowLegacyMonthlyTotal,
+    ): array {
+        $facts = ['visits' => [], 'conversions' => [], 'windows' => []];
+        if ($projectIds === [] || $from->gt($to)) {
+            return $facts;
+        }
+
+        $rowsByProject = [];
+        foreach ($this->yandexMetrika->getSearchEnginesStatsForProjects($projectIds, $this->toRange($from, $to)) as $row) {
+            $projectId = $row->getProjectId();
+            $rowsByProject[$projectId][] = $row;
+            if ($row->getGrain() !== MetrikaStatsGrain::Day->value) {
+                continue;
+            }
+            $day = $row->getMonth()->format('Y-m-d');
+            if ($row->hasVisits()) {
+                $facts['visits'][$projectId][$day] = ($facts['visits'][$projectId][$day] ?? 0) + $row->getVisits();
+            }
+            if ($row->hasConversions()) {
+                $facts['conversions'][$projectId][$day] = ($facts['conversions'][$projectId][$day] ?? 0) + $row->getConversions();
+            }
+        }
+
+        foreach ($projectIds as $projectId) {
+            foreach ($windows as $key => [$windowFrom, $windowTo]) {
+                $rows = $rowsByProject[$projectId] ?? [];
+                foreach (['visits', 'conversions'] as $metric) {
+                    $facts['windows'][$projectId][$key][$metric] = $this->sumSeoRows(
+                        $rows, $windowFrom, $windowTo, $metric, $allowLegacyMonthlyTotal || $key === 'closing',
+                        requireFullMonths: $key === 'closing' || str_starts_with($key, 'month_'),
+                    );
+                }
+            }
+        }
+
+        return $facts;
+    }
+
+    /** @return array{visits: array<string, int>, conversions: array<string, int>} */
+    public function seoMonthlyFacts(int $projectId, Carbon $from, Carbon $to): array
+    {
+        $rows = $this->yandexMetrika->getSearchEnginesStats($projectId, $this->toRange($from, $to));
+
+        return [
+            'visits' => array_map('array_sum', SearchEngineMonthlyFacts::byMonth($rows, 'visits', $from, $to, requireFullMonths: true)),
+            'conversions' => array_map('array_sum', SearchEngineMonthlyFacts::byMonth($rows, 'conversions', $from, $to, requireFullMonths: true)),
+        ];
+    }
+
+    public function seoVisitsForFactWindow(int $projectId, Carbon $from, Carbon $to, bool $allowLegacyMonthlyTotal = true): ?int
+    {
+        return $this->seoSearchEnginesSum($projectId, $from, $to, 'visits', $allowLegacyMonthlyTotal);
     }
 
     /**
@@ -318,7 +380,7 @@ class ProjectKpiFactsService
     }
 
     /**
-     * @return array<string, int> Y-m-01 => conversions
+     * @return array<string, int> Y-m-01 => conversions (дни складываются в месяц)
      */
     public function directSummaryGoalsByMonth(int $projectId, Carbon $from, Carbon $to): array
     {
@@ -331,10 +393,37 @@ class ProjectKpiFactsService
 
         $rows = $this->yandexMetrika->getGoalDirectSummaryStats(
             $projectId,
-            $this->toMonthRange($from, $to),
+            $this->toRange($from, $to),
         );
 
-        return $this->directSummaryGoalsByMonthFromRows($settings, $rows);
+        $byMonth = [];
+        foreach ($this->directSummaryGoalsByDayFromRows($settings, $rows) as $day => $conversions) {
+            $monthKey = Carbon::parse($day)->startOfMonth()->format('Y-m-01');
+            $byMonth[$monthKey] = ($byMonth[$monthKey] ?? 0) + $conversions;
+        }
+
+        $reports = is_array($settings['reports'] ?? null) ? $settings['reports'] : [];
+        if (! ($reports['goals_direct_summary'] ?? false)) {
+            return [];
+        }
+        if (YandexMetrikaIntegrationSettingsData::resolveGoalsCountSource($settings)
+            !== YandexMetrikaIntegrationSettingsData::GOALS_COUNT_SOURCE_DIRECT_SUMMARY
+        ) {
+            return [];
+        }
+
+        $legacy = [];
+        foreach ($rows as $row) {
+            if ($row->getGrain() !== MetrikaStatsGrain::Month->value) {
+                continue;
+            }
+            $monthKey = $row->getMonth()->format('Y-m-01');
+            if ($from->toDateString() <= $monthKey && $to->toDateString() >= $row->getMonth()->format('Y-m-t')) {
+                $legacy[$monthKey] = ($legacy[$monthKey] ?? 0) + $row->getConversions();
+            }
+        }
+
+        return $byMonth + $legacy;
     }
 
     /**
@@ -429,9 +518,9 @@ class ProjectKpiFactsService
     /**
      * @param  array<string, mixed>  $settings
      * @param  list<YandexMetrikaGoalDirectSummary>  $rows
-     * @return array<string, int>
+     * @return array<string, int> Y-m-d => conversions
      */
-    private function directSummaryGoalsByMonthFromRows(array $settings, array $rows): array
+    private function directSummaryGoalsByDayFromRows(array $settings, array $rows): array
     {
         $reports = is_array($settings['reports'] ?? null) ? $settings['reports'] : [];
         if (! ($reports['goals_direct_summary'] ?? false)) {
@@ -448,13 +537,16 @@ class ProjectKpiFactsService
             return [];
         }
 
-        $map = [];
+        $dayMap = [];
         foreach ($rows as $row) {
-            $month = $row->getMonth()->format('Y-m-01');
-            $map[$month] = ($map[$month] ?? 0) + $row->getConversions();
+            if ($row->getGrain() === MetrikaStatsGrain::Month->value) {
+                continue;
+            }
+            $day = $row->getMonth()->format('Y-m-d');
+            $dayMap[$day] = ($dayMap[$day] ?? 0) + $row->getConversions();
         }
 
-        return $map;
+        return $dayMap;
     }
 
     /**
@@ -472,23 +564,25 @@ class ProjectKpiFactsService
         return [$from, $to];
     }
 
-    private function seoSearchEnginesSum(int $projectId, Carbon $from, Carbon $to, string $column): ?int
-    {
+    private function seoSearchEnginesSum(
+        int $projectId,
+        Carbon $from,
+        Carbon $to,
+        string $column,
+        bool $allowLegacyMonthlyTotal = true,
+    ): ?int {
         $rows = $this->yandexMetrika->getSearchEnginesStats(
             $projectId,
-            $this->toMonthRange($from, $to),
+            $this->toRange($from, $to),
         );
 
-        if ($rows === []) {
-            return null;
-        }
+        return $this->sumSeoRows($rows, $from, $to, $column, $allowLegacyMonthlyTotal);
+    }
 
-        $sum = 0;
-        foreach ($rows as $row) {
-            $sum += $column === 'conversions' ? $row->getConversions() : $row->getVisits();
-        }
-
-        return $sum;
+    /** @param list<YandexMetrikaSearchEnginesStats> $rows */
+    private function sumSeoRows(array $rows, Carbon $from, Carbon $to, string $column, bool $allowLegacyMonthlyTotal, bool $requireFullMonths = false): ?int
+    {
+        return SearchEngineMonthlyFacts::total(SearchEngineMonthlyFacts::byMonth($rows, $column, $from, $to, $allowLegacyMonthlyTotal, $requireFullMonths));
     }
 
     private function toRange(Carbon $from, Carbon $to): DateTimeRange

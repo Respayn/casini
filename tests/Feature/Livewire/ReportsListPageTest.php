@@ -47,7 +47,6 @@ class ReportsListPageTest extends TestCase
     {
         $component = Livewire::test('pages::reports');
 
-        $this->assertSame('2026-10-01', $component->get('periodFrom')->toDateString());
         $this->assertSame('2026-10-01', $component->get('periodTo')->toDateString());
     }
 
@@ -59,14 +58,39 @@ class ReportsListPageTest extends TestCase
         $this->assertSame('2026-10-01', $component->get('periodTo')->toDateString());
     }
 
-    public function test_period_end_follows_start_when_start_is_later(): void
+    public function test_month_filter_uses_creation_date_instead_of_report_period(): void
     {
-        $component = Livewire::test('pages::reports')
-            ->set('periodFrom', Carbon::parse('2026-09-01'))
-            ->set('periodTo', Carbon::parse('2026-07-01'));
+        [$currentReport] = $this->insertReport();
+        [$previousReport] = $this->insertReport();
+        DB::table('reports')->where('id', $previousReport)->update([
+            'created_at' => '2026-09-30 23:59:59',
+            'period_start' => '2026-07-01',
+            'period_end' => '2026-08-31',
+        ]);
 
-        $this->assertSame('2026-09-01', $component->get('periodFrom')->toDateString());
-        $this->assertSame('2026-09-01', $component->get('periodTo')->toDateString());
+        Livewire::test('pages::reports')
+            ->assertSeeHtml('wire:target="download('.$currentReport.')"')
+            ->assertDontSeeHtml('wire:target="download('.$previousReport.')"')
+            ->set('periodTo', Carbon::parse('2026-09-27'))
+            ->assertSeeHtml('wire:target="download('.$previousReport.')"')
+            ->assertDontSeeHtml('wire:target="download('.$currentReport.')"');
+    }
+
+    public function test_channels_and_statistics_use_one_selected_month(): void
+    {
+        foreach (['pages::channels', 'pages::statistics'] as $page) {
+            $component = Livewire::test($page)
+                ->assertDontSeeHtml('wire:model.live="queryData.dateFrom"')
+                ->set('queryData.dateTo', Carbon::parse('2026-09-27'));
+
+            $this->assertSame('2026-09-01', $component->get('queryData.dateFrom')->toDateString());
+            $this->assertSame('2026-09-01', $component->get('queryData.dateTo')->toDateString());
+
+            $component->set('queryData.dateTo', Carbon::parse('2026-11-01'));
+
+            $this->assertSame('2026-10-01', $component->get('queryData.dateFrom')->toDateString());
+            $this->assertSame('2026-10-01', $component->get('queryData.dateTo')->toDateString());
+        }
     }
 
     public function test_status_columns_are_removed(): void
@@ -126,7 +150,7 @@ class ReportsListPageTest extends TestCase
     public function test_read_only_user_cannot_edit_or_delete_report(): void
     {
         $role = Role::findByName('manager');
-        $role->syncPermissions(['read reports']);
+        $role->syncPermissions(['read reports', 'read clients and projects all']);
 
         $user = User::factory()->create(['is_active' => true]);
         $user->assignRole($role);

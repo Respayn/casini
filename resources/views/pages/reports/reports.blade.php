@@ -33,7 +33,7 @@
 
     {{-- Фильтры --}}
     @php
-        $reportLoadingTargets = 'showInactiveProjects, periodFrom, periodTo, applyColumnSettings, applyReportGrouping, onSidebarProjectSelected, onSidebarProjectCleared, clearSidebarProjectFilter';
+        $reportLoadingTargets = 'showInactiveProjects, periodTo, applyColumnSettings, applyReportGrouping, onSidebarProjectSelected, onSidebarProjectCleared, clearSidebarProjectFilter';
     @endphp
     <div
         class="flex flex-wrap items-center gap-y-3"
@@ -46,8 +46,6 @@
         </div>
 
         <div class="mr-[26px] flex items-center gap-2">
-            <x-form.month-picker wire:model.live="periodFrom" disable-future />
-            <span class="text-secondary-text">-</span>
             <x-form.month-picker wire:model.live="periodTo" disable-future />
         </div>
 

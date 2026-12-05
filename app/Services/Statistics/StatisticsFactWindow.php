@@ -37,4 +37,44 @@ final class StatisticsFactWindow
 
         return [$start, $to];
     }
+
+    /**
+     * Окно факта заканчивается не позднее вчерашнего дня.
+     *
+     * @return array{0: Carbon, 1: Carbon}|null
+     */
+    public static function resolveForFact(
+        Carbon $bucketFrom,
+        Carbon $bucketTo,
+        StatisticsReportDetailLevel $detailLevel,
+        Carbon $gridMonth,
+        Carbon $periodFrom,
+        bool $accumulate,
+        Carbon $today,
+    ): ?array {
+        $lastFactDay = $today->copy()->startOfDay()->subDay();
+
+        if ($bucketFrom->copy()->startOfDay()->greaterThan($lastFactDay)) {
+            return null;
+        }
+
+        [$from, $to] = self::resolve(
+            $bucketFrom,
+            $bucketTo,
+            $detailLevel,
+            $gridMonth,
+            $periodFrom,
+            $accumulate,
+        );
+
+        if ($to->greaterThan($lastFactDay)) {
+            $to = $lastFactDay;
+        }
+
+        if ($from->greaterThan($to)) {
+            return null;
+        }
+
+        return [$from, $to];
+    }
 }

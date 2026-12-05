@@ -21,6 +21,21 @@ class DateTimeRange
         return $this->end;
     }
 
+    /** @return list<string> */
+    public function monthKeys(): array
+    {
+        if ($this->start === null || $this->end === null || $this->start > $this->end) {
+            return [];
+        }
+
+        $keys = [];
+        for ($month = $this->start->modify('first day of this month')->setTime(0, 0); $month <= $this->end; $month = $month->modify('+1 month')) {
+            $keys[] = $month->format('Y-m');
+        }
+
+        return $keys;
+    }
+
     /**
      * Отчетный месяц текстом: «сентябрь 2026», при диапазоне месяцев «сентябрь 2026 - октябрь 2026».
      */

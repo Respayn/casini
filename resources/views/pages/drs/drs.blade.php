@@ -33,8 +33,6 @@
         wire:loading.class="pointer-events-none opacity-60"
         wire:target="{{ $loadingTargets }}"
     >
-        <x-form.month-picker wire:model.live="month" />
-
         <div class="flex items-center gap-2">
             <label>{{ $onlyNew ? 'Только новые' : 'Все операции' }}</label>
             <x-form.toggle-switch wire:model.live="onlyNew" />
@@ -42,6 +40,8 @@
                 Новые: операции, которые еще никто не открывал
             </x-overlay.tooltip>
         </div>
+
+        <x-form.month-picker wire:model.live="month" />
 
         <span class="text-caption-text ml-auto flex items-center gap-2 text-sm">
             <span>

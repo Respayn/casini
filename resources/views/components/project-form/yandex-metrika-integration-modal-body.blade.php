@@ -53,14 +53,6 @@
         ['value' => 'without_robots', 'label' => 'Без роботов'],
         ['value' => 'with_robots', 'label' => 'С роботами'],
     ];
-    $goalsMetricOptions = [
-        ['value' => YandexMetrikaIntegrationSettingsData::GOALS_METRIC_TARGET_VISITS, 'label' => 'Целевые визиты'],
-        ['value' => YandexMetrikaIntegrationSettingsData::GOALS_METRIC_GOAL_REACHES, 'label' => 'Достижения цели'],
-    ];
-    $visitsMetricOptions = [
-        ['value' => YandexMetrikaIntegrationSettingsData::VISITS_METRIC_VISITS, 'label' => 'Визиты'],
-        ['value' => YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS, 'label' => 'Посетители'],
-    ];
     $goalsCountSourceOptions = [
         [
             'value' => YandexMetrikaIntegrationSettingsData::GOALS_COUNT_SOURCE_UTM,
@@ -138,10 +130,6 @@
             array_map(fn ($value) => (bool) $value, $savedReports),
         ),
         'goals' => YandexMetrikaIntegrationSettingsData::normalizeGoalIds($savedGoals),
-        'goals_metric' => YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($getSetting(
-            'goals_metric',
-            YandexMetrikaIntegrationSettingsData::DEFAULT_GOALS_METRIC
-        )),
         'utm_filter_mode' => YandexMetrikaIntegrationSettingsData::normalizeUtmFilterMode(
             $getSetting('utm_filter_mode', YandexMetrikaIntegrationSettingsData::DEFAULT_UTM_FILTER_MODE)
         ),
@@ -152,10 +140,6 @@
         'search_engines_all' => $resolvedSearchEnginesAll,
         'search_engines' => $resolvedSearchEngines,
         'search_queries_minus' => (string) $getSetting('search_queries_minus', ''),
-        'visits_metric' => YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($getSetting(
-            'visits_metric',
-            YandexMetrikaIntegrationSettingsData::DEFAULT_VISITS_METRIC
-        )),
     ];
 
     $syncIssueMessage = \App\Services\IntegrationSync\IntegrationSyncIssueStatus::messageFromSettings(
@@ -173,16 +157,12 @@
         syncIssueMessage: {{ Js::from($syncIssueMessage) }},
         attributionOptions: {{ Js::from($attributionOptions) }},
         dataModeOptions: {{ Js::from($dataModeOptions) }},
-        goalsMetricOptions: {{ Js::from($goalsMetricOptions) }},
-        visitsMetricOptions: {{ Js::from($visitsMetricOptions) }},
         counterOptions: [],
         counterSelectOpen: false,
         counterSearchQuery: '',
         attributionSelectOpen: false,
         dataModeSelectOpen: false,
-        goalsMetricSelectOpen: false,
         goalsCountSourceSelectOpen: false,
-        visitsMetricSelectOpen: false,
         visitsQueriesMetricSelectOpen: false,
         countersLoading: false,
         countersError: null,
@@ -633,21 +613,6 @@
             return option ? option.label : 'Выберите значение';
         },
 
-        goalsMetricSelectLabel() {
-            const option = this.goalsMetricOptions.find(
-                o => String(o.value) === String(this.settings.goals_metric)
-            );
-
-            return option ? option.label : 'Выберите значение';
-        },
-
-        visitsMetricSelectLabel() {
-            const option = this.visitsMetricOptions.find(
-                o => String(o.value) === String(this.settings.visits_metric)
-            );
-
-            return option ? option.label : 'Выберите значение';
-        },
 
         toggleCounterSelect() {
             if (this.counterSelectDisabled) {
@@ -682,17 +647,6 @@
             this.dataModeSelectOpen = false;
         },
 
-        selectGoalsMetric(value) {
-            this.settings.goals_metric = String(value);
-            this.goalsMetricSelectOpen = false;
-        },
-
-        selectVisitsMetric(value) {
-            this.settings.visits_metric = String(value);
-            this.visitsMetricSelectOpen = false;
-            this.visitsQueriesMetricSelectOpen = false;
-            this.visitsGeoMetricSelectOpen = false;
-        },
 
         isGoalSelected(id) {
             return (this.settings.goals || []).some(goalId => Number(goalId) === Number(id));
@@ -1910,7 +1864,7 @@
                         <div class="group" x-ref="goalsCountSourceSelectButton">
                             <div
                                 class="border-input-border flex min-h-[42px] w-full cursor-pointer items-center rounded-[5px] border pe-10 ps-4"
-                                x-on:click="goalsMetricSelectOpen = false; utmFilterModeSelectOpen = false; goalsCountSourceSelectOpen = !goalsCountSourceSelectOpen"
+                                x-on:click="utmFilterModeSelectOpen = false; goalsCountSourceSelectOpen = !goalsCountSourceSelectOpen"
                                 x-bind:class="{
                                     'rounded-t-[5px] border-b-0 hover:bg-primary hover:text-white': goalsCountSourceSelectOpen,
                                     'rounded-[5px]': !goalsCountSourceSelectOpen,
@@ -1978,50 +1932,6 @@
                         </div>
                     </div>
                 </div>
-
-                <x-form.form-field>
-                    <x-form.form-label class="self-baseline">
-                        По какому параметру рассчитываем достижение целей?
-                    </x-form.form-label>
-                    <div class="flex w-[305px] flex-col gap-3">
-                        <div class="text-input-text relative select-none">
-                            <div class="group" x-ref="goalsMetricSelectButton">
-                                <div
-                                    class="border-input-border flex min-h-[42px] w-full cursor-pointer items-center rounded-[5px] border pe-10 ps-4"
-                                    x-on:click="goalsMetricSelectOpen = !goalsMetricSelectOpen"
-                                    x-bind:class="{
-                                        'rounded-t-[5px] border-b-0 hover:bg-primary hover:text-white': goalsMetricSelectOpen,
-                                        'rounded-[5px]': !goalsMetricSelectOpen,
-                                    }"
-                                >
-                                    <span class="overflow-hidden" x-text="goalsMetricSelectLabel()"></span>
-                                </div>
-                                <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2">
-                                    <x-icons.arrow
-                                        class="transition-transform duration-300"
-                                        x-bind:class="{ 'rotate-180 group-hover:text-white': goalsMetricSelectOpen }"
-                                    />
-                                </span>
-                            </div>
-                            <div
-                                class="z-1000 border-input-border max-h-52 w-full overflow-y-auto rounded-b-[5px] border border-t-0"
-                                x-cloak
-                                x-show="goalsMetricSelectOpen"
-                                x-anchor.no-style="$refs.goalsMetricSelectButton"
-                                x-bind:style="{ position: 'absolute', top: $anchor.y + 'px' }"
-                                x-on:click.outside="goalsMetricSelectOpen = false"
-                            >
-                                <template x-for="option in goalsMetricOptions" :key="option.value">
-                                    <div
-                                        class="hover:bg-primary flex min-h-[42px] cursor-pointer items-center bg-white pe-10 ps-4 last:rounded-b-[5px] hover:text-white"
-                                        x-on:click="selectGoalsMetric(option.value)"
-                                        x-text="option.label"
-                                    ></div>
-                                </template>
-                            </div>
-                        </div>
-                    </div>
-                </x-form.form-field>
 
                 <x-form.form-field>
                     <x-form.form-label class="self-baseline">
@@ -2155,43 +2065,6 @@
                         </div>
                     </div>
                 </div>
-
-                <x-form.form-field>
-                    <x-form.form-label class="self-baseline">
-                        По какому параметру рассчитываем достижение целей?
-                    </x-form.form-label>
-                    <div class="flex w-[305px] flex-col gap-3">
-                        <div class="text-input-text relative select-none">
-                            <div class="group" x-ref="seoGoalsMetricSelectButton">
-                                <div
-                                    class="border-input-border flex min-h-[42px] w-full cursor-pointer items-center rounded-[5px] border pe-10 ps-4"
-                                    x-on:click="goalsMetricSelectOpen = !goalsMetricSelectOpen"
-                                    x-bind:class="{
-                                        'rounded-t-[5px] border-b-0 hover:bg-primary hover:text-white': goalsMetricSelectOpen,
-                                        'rounded-[5px]': !goalsMetricSelectOpen,
-                                    }"
-                                >
-                                    <span class="overflow-hidden" x-text="goalsMetricSelectLabel()"></span>
-                                </div>
-                                <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2">
-                                    <x-icons.arrow class="transition-transform duration-300" x-bind:class="{ 'rotate-180 group-hover:text-white': goalsMetricSelectOpen }" />
-                                </span>
-                            </div>
-                            <div
-                                class="z-1000 border-input-border max-h-52 w-full overflow-y-auto rounded-b-[5px] border border-t-0"
-                                x-cloak
-                                x-show="goalsMetricSelectOpen"
-                                x-anchor.no-style="$refs.seoGoalsMetricSelectButton"
-                                x-bind:style="{ position: 'absolute', top: $anchor.y + 'px' }"
-                                x-on:click.outside="goalsMetricSelectOpen = false"
-                            >
-                                <template x-for="option in goalsMetricOptions" :key="'seo-metric-' + option.value">
-                                    <div class="hover:bg-primary flex min-h-[42px] cursor-pointer items-center bg-white pe-10 ps-4 last:rounded-b-[5px] hover:text-white" x-on:click="selectGoalsMetric(option.value)" x-text="option.label"></div>
-                                </template>
-                            </div>
-                        </div>
-                    </div>
-                </x-form.form-field>
 
                 <x-form.form-field>
                     <div class="flex cursor-pointer items-center gap-3 self-start text-primary" x-on:click="toggleTestPanel()" x-bind:aria-expanded="testPanelOpen">

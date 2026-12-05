@@ -5,10 +5,10 @@ namespace App\Services\Reports;
 use App\Models\CallibriDailyLeadCount;
 use App\Models\Project;
 use App\Models\YandexDirectDailySpending;
-use App\Models\YandexMetrikaSearchEnginesStats;
 use App\Models\YandexSearchApiDailyTopPercent;
 use App\Services\ProjectFacts\ProjectKpiFactsService;
 use Illuminate\Support\Carbon;
+use Src\Domain\ValueObjects\Kpi;
 use Src\Domain\ValueObjects\ProjectType;
 
 /**
@@ -82,6 +82,21 @@ class ReportMonthAvailability
         $lastMonth = $today->copy()->startOfMonth()->startOfDay();
 
         while ($cursor->lte($lastMonth)) {
+            if ($project->project_type === ProjectType::SEO_PROMOTION) {
+                $lastDay = $cursor->copy()->endOfMonth()->toDateString();
+                $primaryFact = match ($project->kpi) {
+                    Kpi::TRAFFIC => $visitsByDay[$lastDay] ?? null,
+                    Kpi::POSITIONS => $topPercentsByDay[$lastDay] ?? null,
+                    default => null,
+                };
+                if (is_numeric($primaryFact) && $cursor->copy()->endOfMonth()->lt($today)) {
+                    $months[] = $cursor->format('Y-m');
+                }
+                $cursor->addMonth();
+
+                continue;
+            }
+
             $result = $calculator->calculate(
                 $project,
                 $cursor,
@@ -104,43 +119,22 @@ class ReportMonthAvailability
         return $months;
     }
 
-    /**
-     * Как в Статистике: месячные визиты/конверсии Метрики кладём на последний день месяца.
-     *
-     * @return array{0: array<string, int>, 1: array<string, int>}
-     */
+    /** @return array{0: array<string, int>, 1: array<string, int>} */
     private function loadSeoMonthlyFactsByLastDay(Project $project, Carbon $today): array
     {
         if ($project->project_type !== ProjectType::SEO_PROMOTION) {
             return [[], []];
         }
 
-        $months = YandexMetrikaSearchEnginesStats::query()
-            ->where('project_id', $project->id)
-            ->where('month', '<=', $today->copy()->startOfMonth()->toDateString())
-            ->distinct()
-            ->orderBy('month')
-            ->pluck('month');
-
+        $lastClosedDay = $today->copy()->startOfMonth()->subDay();
+        $facts = $this->projectKpiFacts->seoMonthlyFacts((int) $project->id, Carbon::parse('1000-01-01'), $lastClosedDay);
         $visitsByDay = [];
         $conversionsByDay = [];
-
-        foreach ($months as $month) {
-            $monthStart = $month instanceof Carbon
-                ? $month->copy()->startOfMonth()->startOfDay()
-                : Carbon::parse((string) $month)->startOfMonth()->startOfDay();
-            $monthEnd = $monthStart->copy()->endOfMonth()->startOfDay();
-            $lastDayKey = $monthEnd->toDateString();
-
-            $visits = $this->projectKpiFacts->seoSearchVisits((int) $project->id, $monthStart, $monthEnd);
-            if ($visits !== null) {
-                $visitsByDay[$lastDayKey] = $visits;
-            }
-
-            $conversions = $this->projectKpiFacts->seoSearchConversions((int) $project->id, $monthStart, $monthEnd);
-            if ($conversions !== null) {
-                $conversionsByDay[$lastDayKey] = $conversions;
-            }
+        foreach ($facts['visits'] as $month => $visits) {
+            $visitsByDay[Carbon::parse($month.'-01')->endOfMonth()->toDateString()] = $visits;
+        }
+        foreach ($facts['conversions'] as $month => $conversions) {
+            $conversionsByDay[Carbon::parse($month.'-01')->endOfMonth()->toDateString()] = $conversions;
         }
 
         return [$visitsByDay, $conversionsByDay];

@@ -9,8 +9,10 @@ use App\Repositories\IntegrationRepository;
 use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
 use App\Services\YandexMetrikaService;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Src\Domain\YandexMetrika\YandexMetrikaRepositoryInterface;
+use Src\Domain\YandexMetrika\YandexMetrikaSearchEnginesStats;
 use Throwable;
 
 /**
@@ -150,8 +152,7 @@ class YandexMetrikaReportsSync
         $dataMode = (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE);
         $attributionModel = (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL);
         $goalIds = YandexMetrikaIntegrationSettingsData::normalizeGoalIds($settings['goals'] ?? []);
-        $goalsMetric = YandexMetrikaIntegrationSettingsData::normalizeGoalsMetric($settings['goals_metric'] ?? null);
-        $visitsMetric = YandexMetrikaIntegrationSettingsData::normalizeVisitsMetric($settings['visits_metric'] ?? null);
+        $visitsMetric = YandexMetrikaIntegrationSettingsData::VISITS_METRIC_VISITS;
 
         $this->metrikaService->setupClientFromSettings($settings);
 
@@ -162,14 +163,14 @@ class YandexMetrikaReportsSync
                 $from,
                 $to,
                 $this->metrikaService->fetchSearchEnginesGoalsStats(
-                    $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
+                    $from, $to, $goalIds, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
                 ),
             ),
-            self::GOALS_UTM => $this->saveUtmGoals($projectId, $settings, $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone),
+            self::GOALS_UTM => $this->saveUtmGoals($projectId, $settings, $from, $to, $goalIds, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone),
             self::GOALS_CONVERSIONS => $this->repository->upsertGoalConversions(
                 $projectId,
                 $this->mapGoalRows($this->metrikaService->fetchConversionsGoalsStats(
-                    $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
+                    $from, $to, $goalIds, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
                 )),
             ),
             self::GOALS_DIRECT_SUMMARY => $this->saveDirectSummaryGoals(
@@ -177,7 +178,6 @@ class YandexMetrikaReportsSync
                 $from,
                 $to,
                 $goalIds,
-                $goalsMetric,
                 $filters,
                 $dataMode,
                 $attributionModel,
@@ -214,44 +214,70 @@ class YandexMetrikaReportsSync
         $byGoal = [];
 
         foreach ($rows as $row) {
-            $engineKey = $row['search_engine'].'|'.$row['month'];
+            $day = $row['month'];
+            $monthKey = Carbon::parse($day)->startOfMonth()->toDateString();
+
+            $engineKey = $row['search_engine'].'|'.$day;
             $engineTotals[$engineKey] = ($engineTotals[$engineKey] ?? [
                 'search_engine' => $row['search_engine'],
-                'month' => $row['month'],
+                'month' => $day,
                 'value' => 0,
             ]);
             $engineTotals[$engineKey]['value'] += $row['value'];
 
-            $goalKey = $row['search_engine'].'|'.$row['month'].'|'.$row['goal_id'];
+            // Список целей для Word остаётся одной строкой на месяц.
+            $goalKey = $row['search_engine'].'|'.$monthKey.'|'.$row['goal_id'];
             $byGoal[$goalKey] = ($byGoal[$goalKey] ?? 0) + $row['value'];
         }
 
-        foreach ($engineTotals as $row) {
-            $this->repository->upsertSearchEnginesConversions(
+        DB::transaction(function () use ($projectId, $goalIds, $from, $to, $engineTotals, $byGoal): void {
+            $this->repository->zeroSearchEnginesConversionsInRange(
                 $projectId,
-                $row['search_engine'],
-                $row['month'],
-                $row['value']
+                $from->toDateString(),
+                $to->toDateString(),
             );
-        }
 
-        $names = $this->goalNames($goalIds);
-        $engines = [YandexMetrikaSearchEngine::YANDEX->value, YandexMetrikaSearchEngine::GOOGLE->value];
+            $coveredDays = [];
+            foreach ($engineTotals as $row) {
+                $coveredDays[$row['month']] = true;
+                $this->repository->upsertSearchEnginesConversions(
+                    $projectId,
+                    $row['search_engine'],
+                    $row['month'],
+                    $row['value']
+                );
+            }
 
-        foreach ($this->monthsInRange($from, $to) as $month) {
-            foreach ($engines as $engine) {
-                foreach ($goalIds as $goalId) {
-                    $this->repository->upsertSearchEngineGoal(
-                        $projectId,
-                        $engine,
-                        $goalId,
-                        $names[$goalId] ?? ('Цель '.$goalId),
-                        $month,
-                        $byGoal[$engine.'|'.$month.'|'.$goalId] ?? 0
-                    );
+            for ($day = $from->copy(); $day->lte($to); $day->addDay()) {
+                if (! isset($coveredDays[$day->toDateString()])) {
+                    $this->repository->upsertSearchEnginesConversions($projectId, YandexMetrikaSearchEnginesStats::COVERAGE_ENGINE, $day->toDateString(), 0);
                 }
             }
-        }
+
+            $names = $this->goalNames($goalIds);
+            $engines = [YandexMetrikaSearchEngine::YANDEX->value, YandexMetrikaSearchEngine::GOOGLE->value];
+
+            foreach ($this->monthsInRange($from, $to) as $month) {
+                $lastDay = Carbon::parse($month)->endOfMonth()->toDateString();
+                $this->repository->invalidateSearchEngineGoalMonth($projectId, $month);
+                if ($from->toDateString() > $month || $to->toDateString() < $lastDay) {
+                    continue;
+                }
+
+                foreach ($engines as $engine) {
+                    foreach ($goalIds as $goalId) {
+                        $this->repository->upsertSearchEngineGoal(
+                            $projectId,
+                            $engine,
+                            $goalId,
+                            $names[$goalId] ?? ('Цель '.$goalId),
+                            $month,
+                            $byGoal[$engine.'|'.$month.'|'.$goalId] ?? 0
+                        );
+                    }
+                }
+            }
+        });
     }
 
     /**
@@ -311,7 +337,6 @@ class YandexMetrikaReportsSync
         Carbon $from,
         Carbon $to,
         array $goalIds,
-        string $goalsMetric,
         ?array $filters,
         string $dataMode,
         string $attributionModel,
@@ -322,7 +347,7 @@ class YandexMetrikaReportsSync
         $utmValue = trim((string) ($settings['utm_'.$utmFilterMode] ?? ''));
 
         $rows = $this->metrikaService->fetchUtmGoalsStats(
-            $from, $to, $goalIds, $goalsMetric, $utmFilterMode, $utmValue, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
+            $from, $to, $goalIds, $utmFilterMode, $utmValue, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
         );
 
         $dbRows = [];
@@ -375,9 +400,20 @@ class YandexMetrikaReportsSync
             $from, $to, $visitsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone, $searchEnginesAll, $searchEngineIds
         );
 
-        foreach ($rows as $row) {
-            $this->repository->upsertSearchEnginesVisits($projectId, $row['search_engine'], $row['month'], $row['value']);
-        }
+        DB::transaction(function () use ($projectId, $from, $to, $rows): void {
+            $this->repository->zeroSearchEnginesVisitsInRange($projectId, $from->toDateString(), $to->toDateString());
+
+            $coveredDays = [];
+            foreach ($rows as $row) {
+                $this->repository->upsertSearchEnginesVisits($projectId, $row['search_engine'], $row['month'], $row['value']);
+                $coveredDays[$row['month']] = true;
+            }
+            for ($day = $from->copy(); $day->lte($to); $day->addDay()) {
+                if (! isset($coveredDays[$day->toDateString()])) {
+                    $this->repository->upsertSearchEnginesVisits($projectId, YandexMetrikaSearchEnginesStats::COVERAGE_ENGINE, $day->toDateString(), 0);
+                }
+            }
+        });
     }
 
     /**
@@ -409,35 +445,39 @@ class YandexMetrikaReportsSync
         Carbon $from,
         Carbon $to,
         array $goalIds,
-        string $goalsMetric,
         ?array $filters,
         string $dataMode,
         string $attributionModel,
         ?string $timezone,
         ?string $counterTimezone,
     ): void {
-        $this->repository->upsertGoalDirectSummary(
-            $projectId,
-            $this->mapGoalRows($this->metrikaService->fetchDirectSummaryGoalsStats(
-                $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
-            )),
-        );
-
-        $this->repository->upsertGoalDirectCampaigns(
-            $projectId,
-            array_map(
-                fn (array $row) => [
-                    'goal_name' => $row['goal_name'],
-                    'campaign_id' => $row['campaign_id'],
-                    'campaign_name' => $row['campaign_name'],
-                    'month' => $row['month'],
-                    'conversions' => $row['value'],
-                ],
-                $this->metrikaService->fetchDirectSummaryGoalsByCampaignStats(
-                    $from, $to, $goalIds, $goalsMetric, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
-                ),
+        // Сначала оба ответа Метрики. Ошибка API не должна стирать уже сохранённые цифры.
+        $summaryRows = $this->mapGoalRows($this->metrikaService->fetchDirectSummaryGoalsStats(
+            $from, $to, $goalIds, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
+        ));
+        $campaignRows = array_map(
+            fn (array $row) => [
+                'goal_name' => $row['goal_name'],
+                'campaign_id' => $row['campaign_id'],
+                'campaign_name' => $row['campaign_name'],
+                'month' => $row['month'],
+                'conversions' => $row['value'],
+            ],
+            $this->metrikaService->fetchDirectSummaryGoalsByCampaignStats(
+                $from, $to, $goalIds, $filters, $dataMode, $attributionModel, $timezone, $counterTimezone
             ),
         );
+
+        DB::transaction(function () use ($projectId, $from, $to, $summaryRows, $campaignRows): void {
+            $this->repository->deleteGoalDirectSummaryInRange(
+                $projectId,
+                $from->toDateString(),
+                $to->toDateString(),
+            );
+
+            $this->repository->upsertGoalDirectSummary($projectId, $summaryRows);
+            $this->repository->upsertGoalDirectCampaigns($projectId, $campaignRows);
+        });
     }
 
     /**

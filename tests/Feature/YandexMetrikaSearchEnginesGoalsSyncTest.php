@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Contracts\YandexMetrikaClientInterface;
+use App\Factories\YandexMetrikaClientFactory;
 use App\Models\Integration;
 use App\Models\IntegrationProject;
 use App\Models\Project;
@@ -13,11 +15,16 @@ use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
 use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use App\Services\YandexMetrikaService;
 use Database\Seeders\IntegrationSeeder;
+use DateTimeImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Carbon;
 use PHPUnit\Framework\Attributes\Test;
+use Src\Domain\Reports\ReportPeriodBuckets;
+use Src\Domain\ValueObjects\DateTimeRange;
+use Src\Domain\YandexMetrika\YandexMetrikaFiltersBuilder;
 use Src\Domain\YandexMetrika\YandexMetrikaRepositoryInterface;
 use Src\Infrastructure\Persistence\Eloquent\EloquentYandexMetrikaRepository;
+use Src\Infrastructure\Reports\YandexMetrikaSearchEngineGoals;
 use Tests\TestCase;
 
 class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
@@ -64,20 +71,21 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
     public function test_sync_report_writes_selected_goals_including_zeros(): void
     {
         $project = Project::factory()->create();
-        $metrikaService = $this->createMock(YandexMetrikaService::class);
-        $metrikaService->expects($this->once())->method('setupClientFromSettings');
-        $metrikaService->expects($this->once())
-            ->method('fetchSearchEnginesGoalsStats')
-            ->willReturn([
-                ['search_engine' => 'yandex', 'month' => '2026-08-01', 'goal_id' => 111, 'value' => 8],
-                ['search_engine' => 'yandex', 'month' => '2026-08-01', 'goal_id' => 222, 'value' => 0],
-            ]);
-        $metrikaService->expects($this->once())
-            ->method('listGoalOptions')
-            ->willReturn([
+        $client = $this->createMock(YandexMetrikaClientInterface::class);
+        $client->expects($this->exactly(3))->method('getVisitsReport')
+            ->with($this->callback(fn (array $params): bool => $params['metrics'] === 'ym:s:goal111reaches,ym:s:goal222reaches'))
+            ->willReturn(['data' => [[
+                'dimensions' => [['id' => 'yandex', 'name' => 'Yandex'], ['name' => '2026-08-01']],
+                'metrics' => [8, 0],
+            ]]]);
+        $client->expects($this->exactly(3))->method('getGoals')
+            ->willReturn(['goals' => [
                 ['id' => 111, 'name' => 'Заявка'],
                 ['id' => 222, 'name' => 'Звонок'],
-            ]);
+            ]]);
+        $factory = $this->createStub(YandexMetrikaClientFactory::class);
+        $factory->method('create')->willReturn($client);
+        $metrikaService = new YandexMetrikaService($factory, new YandexMetrikaFiltersBuilder, app(AgencyRepository::class));
 
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,
@@ -87,7 +95,7 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
             new YandexMetrikaSyncPeriod,
         );
 
-        $sync->syncReport(
+        $collect = fn (string $until) => $sync->syncReport(
             $project->id,
             [
                 'oauth_token' => 'token',
@@ -99,8 +107,10 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
             ],
             YandexMetrikaReportsSync::GOALS_SEARCH_ENGINES,
             Carbon::parse('2026-08-01'),
-            Carbon::parse('2026-08-18'),
+            Carbon::parse($until),
         );
+
+        $collect('2026-08-31');
 
         $this->assertSame(8, YandexMetrikaSearchEnginesStats::query()
             ->where('project_id', $project->id)
@@ -131,6 +141,18 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
             ->where('search_engine', 'yandex')
             ->where('goal_id', 111)
             ->value('goal_name'));
+
+        $month = new DateTimeRange(new DateTimeImmutable('2026-08-01'), new DateTimeImmutable('2026-08-31'));
+        $repository = app(EloquentYandexMetrikaRepository::class);
+        $this->assertCount(4, $repository->getSearchEngineGoals($project->id, $month));
+
+        $collect('2026-08-18');
+        $this->assertSame([], $repository->getSearchEngineGoals($project->id, $month));
+        $this->assertSame(8, YandexMetrikaSearchEngineGoal::query()
+            ->where('project_id', $project->id)->where('search_engine', 'yandex')->where('goal_id', 111)->value('conversions'));
+
+        $collect('2026-08-31');
+        $this->assertCount(4, $repository->getSearchEngineGoals($project->id, $month));
     }
 
     #[Test]
@@ -167,7 +189,9 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
             ]);
         });
 
-        $this->artisan('metrika:sync', ['report' => 'goals_search_engines'])->assertSuccessful();
+        $this->travelTo(Carbon::parse('2026-08-31'), function (): void {
+            $this->artisan('metrika:sync', ['report' => 'goals_search_engines'])->assertSuccessful();
+        });
 
         $this->assertSame(8, YandexMetrikaSearchEnginesStats::query()
             ->where('project_id', $project->id)
@@ -198,5 +222,49 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
         $this->assertSame('Заявка', $yandexGoal?->goal_name);
         $this->assertSame(8, $yandexGoal?->conversions);
         $this->assertSame(3, $googleGoal?->conversions);
+    }
+
+    public function test_closed_month_command_confirms_every_selected_goal_including_zero(): void
+    {
+        $project = Project::factory()->create();
+        $integration = Integration::query()->where('code', 'yandex_metrika')->firstOrFail();
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => [
+                'oauth_token' => 'token',
+                'counter_id' => 12345678,
+                'sync_enabled_at' => '2026-08-01',
+                'goals' => [111, 222],
+                'reports' => ['goals_search_engines' => true],
+            ],
+        ]);
+
+        $this->mock(YandexMetrikaService::class, function ($mock): void {
+            $mock->shouldReceive('setupClientFromSettings')->once();
+            $mock->shouldReceive('fetchSearchEnginesGoalsStats')->once()
+                ->withArgs(fn ($from, $to) => $from->toDateString() === '2026-11-01' && $to->toDateString() === '2026-11-30')
+                ->andReturn([['search_engine' => 'yandex', 'month' => '2026-11-01', 'goal_id' => 111, 'value' => 8]]);
+            $mock->shouldReceive('listGoalOptions')->once()->andReturn([]);
+        });
+
+        $this->travelTo(Carbon::parse('2026-12-05'), function () use ($project): void {
+            $this->artisan('metrika:sync', ['report' => 'goals_search_engines', '--project' => $project->id])
+                ->assertExitCode(2);
+            $this->artisan('metrika:sync', ['report' => 'goals_search_engines', '--project' => $project->id, '--month' => '2026-12'])
+                ->assertExitCode(2);
+            $this->artisan('metrika:sync', ['report' => 'goals_search_engines', '--project' => $project->id, '--month' => '2026-11'])
+                ->assertSuccessful();
+        });
+
+        $period = new DateTimeRange(new DateTimeImmutable('2026-11-01'), new DateTimeImmutable('2026-11-30'));
+        $stats = app(YandexMetrikaRepositoryInterface::class)->getSearchEngineGoals($project->id, $period);
+        $this->assertCount(4, $stats);
+        $word = YandexMetrikaSearchEngineGoals::summarize(
+            $stats, 'yandex', [111, 222], $period, ReportPeriodBuckets::make($period),
+        );
+        $this->assertSame('8', $word['total']);
+        $this->assertSame(['8', '0'], array_column($word['pairs'], 'position'));
     }
 }

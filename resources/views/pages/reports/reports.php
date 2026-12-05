@@ -70,8 +70,6 @@ new
 
         public bool $showInactiveProjects = false;
 
-        public Carbon $periodFrom;
-
         public Carbon $periodTo;
 
         /**
@@ -138,8 +136,7 @@ new
                     : [];
             }
 
-            $this->periodFrom = Carbon::now()->startOfMonth()->startOfDay();
-            $this->periodTo = $this->periodFrom->copy();
+            $this->periodTo = Carbon::now()->startOfMonth()->startOfDay();
             $this->agencyId = $this->agencyReportViewSettings->currentAgencyId();
             $this->agencyReportViewSettings->syncSessionFromAgency($this->agencyId);
             $this->showInactiveProjects = SharedProductFilters::resolveShowInactive($this->showInactiveProjects);
@@ -236,46 +233,28 @@ new
             unset($this->reports, $this->reportGroups, $this->isFlatGroupingView);
         }
 
-        public function updatedPeriodFrom(): void
-        {
-            $this->clampPeriodToPresent();
-        }
-
         public function updatedPeriodTo(): void
         {
-            $this->clampPeriodToPresent();
+            $this->periodTo = $this->selectedMonth();
         }
 
-        /**
-         * Нормализация: начало месяца, не позже текущего месяца, periodFrom <= periodTo.
-         */
-        private function clampPeriodToPresent(): void
+        private function selectedMonth(): Carbon
         {
+            $month = $this->periodTo->copy()->startOfMonth()->startOfDay();
             $currentMonth = Carbon::now()->startOfMonth()->startOfDay();
 
-            $this->periodFrom = $this->periodFrom->copy()->startOfMonth()->startOfDay();
-            $this->periodTo = $this->periodTo->copy()->startOfMonth()->startOfDay();
-
-            if ($this->periodFrom->greaterThan($currentMonth)) {
-                $this->periodFrom = $currentMonth->copy();
-            }
-
-            if ($this->periodTo->greaterThan($currentMonth)) {
-                $this->periodTo = $currentMonth->copy();
-            }
-
-            if ($this->periodFrom->greaterThan($this->periodTo)) {
-                $this->periodTo = $this->periodFrom->copy();
-            }
+            return $month->greaterThan($currentMonth) ? $currentMonth : $month;
         }
 
         #[Computed]
         public function reports(): array
         {
+            $month = $this->selectedMonth();
+
             return app(GetReportsListQueryHandler::class)->handle(new GetReportsListQuery(
                 $this->showInactiveProjects,
-                $this->periodFrom->copy(),
-                $this->periodTo->copy()->endOfMonth(),
+                $month,
+                $month->copy()->endOfMonth(),
                 Auth::id(),
                 $this->sidebarProjectId,
             ));

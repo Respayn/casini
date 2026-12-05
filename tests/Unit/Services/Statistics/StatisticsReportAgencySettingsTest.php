@@ -7,6 +7,7 @@ use App\Domain\Statistics\Enums\StatisticsReportDetailLevel;
 use App\Domain\Statistics\Services\StatisticsClosingColumnsAggregator;
 use App\Domain\Statistics\Services\StatisticsMonthlyBonusSnapshotService;
 use App\Enums\ChannelReportGrouping;
+use App\Models\Agency;
 use App\Repositories\ClientRepository;
 use App\Repositories\IntegrationRepository;
 use App\Repositories\ProjectRepository;
@@ -81,7 +82,7 @@ class StatisticsReportAgencySettingsTest extends TestCase
     public function test_agency_settings_repository_roundtrip(): void
     {
         $repo = new StatisticsReportAgencySettingsRepository;
-        $agencyId = 900001;
+        $agencyId = Agency::factory()->create()->id;
 
         $repo->save($agencyId, [
             'grouping' => 'project_type',

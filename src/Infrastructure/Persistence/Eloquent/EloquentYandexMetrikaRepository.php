@@ -2,6 +2,7 @@
 
 namespace Src\Infrastructure\Persistence\Eloquent;
 
+use App\Enums\MetrikaStatsGrain;
 use App\Models\YandexMetrikaGoalConversion as EloquentYandexMetrikaGoalConversion;
 use App\Models\YandexMetrikaGoalDirectCampaign as EloquentYandexMetrikaGoalDirectCampaign;
 use App\Models\YandexMetrikaGoalDirectSummary as EloquentYandexMetrikaGoalDirectSummary;
@@ -46,11 +47,11 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
             ->whereIn('project_id', $projectIds);
 
         if ($period->start !== null) {
-            $query->where('month', '>=', $period->start->format('Y-m-01'));
+            $query->where('month', '>=', $period->start->format('Y-m-d'));
         }
 
         if ($period->end !== null) {
-            $query->where('month', '<=', $period->end->format('Y-m-01'));
+            $query->where('month', '<=', $period->end->format('Y-m-d'));
         }
 
         return $query->get()
@@ -161,7 +162,8 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
     public function getSearchEngineGoals(int $projectId, DateTimeRange $period): array
     {
         $query = EloquentYandexMetrikaSearchEngineGoal::query()
-            ->where('project_id', '=', $projectId);
+            ->where('project_id', '=', $projectId)
+            ->where('month_confirmed', true);
 
         if ($period->start !== null) {
             $query->where('month', '>=', $period->start->format('Y-m-01'));
@@ -179,35 +181,74 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
     /**
      * {@inheritdoc}
      */
-    public function upsertSearchEnginesConversions(int $projectId, string $searchEngine, string $month, int $conversions): void
+    public function zeroSearchEnginesConversionsInRange(int $projectId, string $dateFrom, string $dateTo): void
     {
-        $monthKey = Carbon::parse($month)->startOfMonth()->format('Y-m-d');
-
-        $existing = EloquentYandexMetrikaSearchEnginesStats::query()
+        EloquentYandexMetrikaSearchEnginesStats::query()
             ->where('project_id', $projectId)
-            ->where('search_engine', $searchEngine)
-            ->where('month', $monthKey)
-            ->first();
-
-        if ($existing !== null) {
-            $existing->conversions = $conversions;
-            $existing->save();
-
-            return;
-        }
-
-        EloquentYandexMetrikaSearchEnginesStats::query()->create([
-            'project_id' => $projectId,
-            'search_engine' => $searchEngine,
-            'month' => $monthKey,
-            'visits' => 0,
-            'conversions' => $conversions,
-        ]);
+            ->where('grain', MetrikaStatsGrain::Day->value)
+            ->whereBetween('month', [
+                Carbon::parse($dateFrom)->toDateString(),
+                Carbon::parse($dateTo)->toDateString(),
+            ])
+            ->update(['conversions' => 0]);
     }
 
     /**
      * {@inheritdoc}
      */
+    public function zeroSearchEnginesVisitsInRange(int $projectId, string $dateFrom, string $dateTo): void
+    {
+        EloquentYandexMetrikaSearchEnginesStats::query()
+            ->where('project_id', $projectId)
+            ->where('grain', MetrikaStatsGrain::Day->value)
+            ->whereBetween('month', [
+                Carbon::parse($dateFrom)->toDateString(),
+                Carbon::parse($dateTo)->toDateString(),
+            ])
+            ->update(['visits' => 0]);
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function deleteGoalDirectSummaryInRange(int $projectId, string $dateFrom, string $dateTo): void
+    {
+        EloquentYandexMetrikaGoalDirectSummary::query()
+            ->where('project_id', $projectId)
+            ->where('grain', MetrikaStatsGrain::Day->value)
+            ->whereBetween('month', [
+                Carbon::parse($dateFrom)->toDateString(),
+                Carbon::parse($dateTo)->toDateString(),
+            ])
+            ->delete();
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function upsertSearchEnginesConversions(int $projectId, string $searchEngine, string $month, int $conversions): void
+    {
+        EloquentYandexMetrikaSearchEnginesStats::query()->upsert([[
+            'project_id' => $projectId,
+            'search_engine' => $searchEngine,
+            'month' => Carbon::parse($month)->toDateString(),
+            'grain' => MetrikaStatsGrain::Day->value,
+            'conversions' => $conversions,
+            'conversions_collected' => true,
+        ]], ['project_id', 'search_engine', 'month', 'grain'], ['conversions', 'conversions_collected']);
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function invalidateSearchEngineGoalMonth(int $projectId, string $month): void
+    {
+        EloquentYandexMetrikaSearchEngineGoal::query()
+            ->where('project_id', $projectId)
+            ->where('month', $month)
+            ->update(['month_confirmed' => false]);
+    }
+
     public function upsertSearchEngineGoal(
         int $projectId,
         string $searchEngine,
@@ -228,6 +269,7 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
             [
                 'goal_name' => $goalName,
                 'conversions' => $conversions,
+                'month_confirmed' => true,
             ]
         );
     }
@@ -237,28 +279,14 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
      */
     public function upsertSearchEnginesVisits(int $projectId, string $searchEngine, string $month, int $visits): void
     {
-        $monthKey = Carbon::parse($month)->startOfMonth()->format('Y-m-d');
-
-        $existing = EloquentYandexMetrikaSearchEnginesStats::query()
-            ->where('project_id', $projectId)
-            ->where('search_engine', $searchEngine)
-            ->where('month', $monthKey)
-            ->first();
-
-        if ($existing !== null) {
-            $existing->visits = $visits;
-            $existing->save();
-
-            return;
-        }
-
-        EloquentYandexMetrikaSearchEnginesStats::query()->create([
+        EloquentYandexMetrikaSearchEnginesStats::query()->upsert([[
             'project_id' => $projectId,
             'search_engine' => $searchEngine,
-            'month' => $monthKey,
+            'month' => Carbon::parse($month)->toDateString(),
+            'grain' => MetrikaStatsGrain::Day->value,
             'visits' => $visits,
-            'conversions' => 0,
-        ]);
+            'visits_collected' => true,
+        ]], ['project_id', 'search_engine', 'month', 'grain'], ['visits', 'visits_collected']);
     }
 
     /**
@@ -413,11 +441,11 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
             ->whereIn('project_id', $projectIds);
 
         if ($period->start !== null) {
-            $query->where('month', '>=', $period->start->format('Y-m-01'));
+            $query->where('month', '>=', $period->start->format('Y-m-d'));
         }
 
         if ($period->end !== null) {
-            $query->where('month', '<=', $period->end->format('Y-m-01'));
+            $query->where('month', '<=', $period->end->format('Y-m-d'));
         }
 
         return $query->get()
@@ -436,6 +464,7 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
                     'project_id' => $projectId,
                     'goal_name' => $row['goal_name'],
                     'month' => $row['month'],
+                    'grain' => MetrikaStatsGrain::Day->value,
                 ],
                 [
                     'conversions' => $row['conversions'],

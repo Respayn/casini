@@ -55,6 +55,18 @@ class YandexMetrikaSearchVisitsTest extends TestCase
         $this->assertSame(15, $totals['total']);
     }
 
+    public function test_daily_rows_only_replace_legacy_for_the_same_month(): void
+    {
+        $stats = [
+            new YandexMetrikaSearchEnginesStats(null, 1, 'yandex', new \DateTimeImmutable('2026-10-01'), 'month', 930, 30),
+            new YandexMetrikaSearchEnginesStats(null, 1, 'yandex', new \DateTimeImmutable('2026-11-01'), 'month', 940, 31),
+            $this->stats('yandex', 100, '2026-11-02'),
+        ];
+
+        $this->assertSame('1030', YandexMetrikaSearchVisits::tagValues($stats)['ym.search_visits.fact']);
+        $this->assertSame(['2026-10' => ['yandex' => 30], '2026-11' => ['yandex' => 31]], YandexMetrikaSearchVisits::monthly($stats, null, 'conversions'));
+    }
+
     public function test_empty_stats_give_zero(): void
     {
         $this->assertSame(

@@ -89,6 +89,7 @@ class ReportMonthAvailabilityTest extends TestCase
             'project_id' => $project->id,
             'search_engine' => 'yandex',
             'month' => '2026-09-01',
+            'grain' => 'month',
             'visits' => 100,
             'conversions' => 5,
         ]);
@@ -96,6 +97,43 @@ class ReportMonthAvailabilityTest extends TestCase
         $months = app(ReportMonthAvailability::class)->monthsWithSummary($project->id);
 
         $this->assertSame(['2026-09'], $months);
+    }
+
+    public function test_seo_visits_require_full_coverage_even_if_goals_are_available(): void
+    {
+        $project = $this->createProject(ProjectType::SEO_PROMOTION, Kpi::TRAFFIC);
+        $facts = app(ReportMonthAvailability::class);
+        YandexMetrikaSearchEnginesStats::query()->create([
+            'project_id' => $project->id,
+            'search_engine' => 'yandex',
+            'month' => '2026-09-01',
+            'grain' => 'month',
+            'visits_collected' => false,
+            'conversions' => 5,
+        ]);
+
+        for ($day = 1; $day <= 30; $day++) {
+            if ($day === 11) {
+                continue;
+            }
+            YandexMetrikaSearchEnginesStats::query()->create([
+                'project_id' => $project->id,
+                'search_engine' => '__coverage__',
+                'month' => sprintf('2026-09-%02d', $day),
+                'grain' => 'day',
+                'visits_collected' => true,
+            ]);
+        }
+        $this->assertSame([], $facts->monthsWithSummary($project->id));
+
+        YandexMetrikaSearchEnginesStats::query()->create([
+            'project_id' => $project->id,
+            'search_engine' => '__coverage__',
+            'month' => '2026-09-11',
+            'grain' => 'day',
+            'visits_collected' => true,
+        ]);
+        $this->assertSame(['2026-09'], $facts->monthsWithSummary($project->id));
     }
 
     public function test_positions_kpi_uses_search_api_last_day(): void

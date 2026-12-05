@@ -6,13 +6,18 @@ use DateTimeImmutable;
 
 class YandexMetrikaSearchEnginesStats
 {
+    public const COVERAGE_ENGINE = '__coverage__';
+
     public function __construct(
         private ?int $id,
         private int $projectId,
         private string $searchEngine,
         private DateTimeImmutable $month,
+        private string $grain,
         private int $visits,
-        private int $conversions
+        private int $conversions,
+        private ?bool $visitsCollected = null,
+        private ?bool $conversionsCollected = null,
     ) {}
 
     public static function restore(array $data): self
@@ -22,8 +27,11 @@ class YandexMetrikaSearchEnginesStats
             $data['project_id'],
             $data['search_engine'],
             MetrikaMonth::fromMixed($data['month']),
+            (string) ($data['grain'] ?? 'day'),
             (int) $data['visits'],
-            (int) $data['conversions']
+            (int) $data['conversions'],
+            isset($data['visits_collected']) ? (bool) $data['visits_collected'] : null,
+            isset($data['conversions_collected']) ? (bool) $data['conversions_collected'] : null,
         );
     }
 
@@ -45,6 +53,21 @@ class YandexMetrikaSearchEnginesStats
     public function getMonth(): DateTimeImmutable
     {
         return $this->month;
+    }
+
+    public function getGrain(): string
+    {
+        return $this->grain;
+    }
+
+    public function hasVisits(): bool
+    {
+        return $this->visitsCollected ?? ($this->grain === 'month' || $this->visits > 0);
+    }
+
+    public function hasConversions(): bool
+    {
+        return $this->conversionsCollected ?? ($this->grain === 'month' || $this->conversions > 0);
     }
 
     public function getVisits(): int

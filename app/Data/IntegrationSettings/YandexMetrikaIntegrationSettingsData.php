@@ -13,11 +13,9 @@ class YandexMetrikaIntegrationSettingsData extends IntegrationSettingsData
 
     public const DEFAULT_ATTRIBUTION_MODEL = 'automatic';
 
-    public const GOALS_METRIC_TARGET_VISITS = 'target_visits';
-
     public const GOALS_METRIC_GOAL_REACHES = 'goal_reaches';
 
-    public const DEFAULT_GOALS_METRIC = self::GOALS_METRIC_TARGET_VISITS;
+    public const DEFAULT_GOALS_METRIC = self::GOALS_METRIC_GOAL_REACHES;
 
     public const VISITS_METRIC_VISITS = 'visits';
 
@@ -170,7 +168,6 @@ class YandexMetrikaIntegrationSettingsData extends IntegrationSettingsData
         $data->encryptedRefreshToken = filled($refreshToken) ? Crypt::encryptString((string) $refreshToken) : null;
         $data->tokenExpiresAt = $settings->get('token_expires_at');
         $data->goals = self::normalizeGoalIds($settings->get('goals', []));
-        $data->goalsMetric = self::normalizeGoalsMetric($settings->get('goals_metric'));
         $data->attributionModel = (string) $settings->get('attribution_model', self::DEFAULT_ATTRIBUTION_MODEL);
         $data->dataMode = (string) $settings->get('data_mode', self::DEFAULT_DATA_MODE);
         $data->filters = array_merge(
@@ -340,15 +337,6 @@ class YandexMetrikaIntegrationSettingsData extends IntegrationSettingsData
         return in_array($value, self::ALLOWED_UTM_FILTER_MODES, true)
             ? $value
             : self::DEFAULT_UTM_FILTER_MODE;
-    }
-
-    public static function normalizeGoalsMetric(mixed $metric): string
-    {
-        $value = trim((string) $metric);
-
-        return in_array($value, [self::GOALS_METRIC_TARGET_VISITS, self::GOALS_METRIC_GOAL_REACHES], true)
-            ? $value
-            : self::DEFAULT_GOALS_METRIC;
     }
 
     public static function normalizeVisitsMetric(mixed $metric): string
