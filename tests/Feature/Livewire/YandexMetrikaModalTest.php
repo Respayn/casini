@@ -409,6 +409,25 @@ class YandexMetrikaModalTest extends TestCase
     }
 
     #[Test]
+    public function test_goal_picker_uses_standard_checkbox_and_search_for_both_project_types(): void
+    {
+        $user = $this->createUserWithAgency();
+
+        foreach ([ProjectType::CONTEXT_AD, ProjectType::SEO_PROMOTION] as $type) {
+            $component = Livewire::actingAs($user)
+                ->test('pages::system-settings.client-project-form')
+                ->set('clientProjectForm.projectType', $type->value)
+                ->call('selectIntegration', 'yandex_metrika')
+                ->assertSee('Поиск по названию или номеру цели')
+                ->assertSee('Цели не найдены');
+
+            $this->assertStringContainsString('class="checkbox-input"', $component->html());
+            $this->assertStringContainsString('x-on:change="setGoalSelected(goal.id, $event.target.checked)"', $component->html());
+            $this->assertStringNotContainsString('x-on:click.prevent="toggleGoal(goal.id)"', $component->html());
+        }
+    }
+
+    #[Test]
     public function test_load_yandex_metrika_goals_returns_id_and_name(): void
     {
         $user = $this->createUserWithAgency();
