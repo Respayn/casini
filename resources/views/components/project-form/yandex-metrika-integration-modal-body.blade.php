@@ -1715,7 +1715,12 @@
         </x-form.form-field>
 
         <x-form.form-field>
-            <x-form.form-label for="metrika-counter-time-zone">Часовой пояс счётчика</x-form.form-label>
+            <x-form.form-label
+                for="metrika-counter-time-zone"
+                tooltip="Часовой пояс берётся из настроек счётчика в Яндекс Метрике. По нему Касини определяет, к какому дню относятся визиты и достижения целей."
+            >
+                Часовой пояс счётчика
+            </x-form.form-label>
             <div class="w-[305px]">
                 <x-form.input-text
                     id="metrika-counter-time-zone"

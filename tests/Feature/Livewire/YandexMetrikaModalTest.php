@@ -97,7 +97,8 @@ class YandexMetrikaModalTest extends TestCase
             ->set('clientProjectForm.projectType', ProjectType::CONTEXT_AD->value)
             ->call('selectIntegration', 'yandex_metrika')
             ->assertDontSee('Основной часовой пояс агентства')
-            ->assertSee('Часовой пояс счётчика');
+            ->assertSee('Часовой пояс счётчика')
+            ->assertSee('По нему Касини определяет, к какому дню относятся визиты и достижения целей.');
 
         $this->assertMatchesRegularExpression(
             '/<input\b(?=[^>]*\bdisabled\b)(?=[^>]*\bid="metrika-counter-time-zone")[^>]*>/',
