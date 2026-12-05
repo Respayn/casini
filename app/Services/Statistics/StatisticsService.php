@@ -220,25 +220,22 @@ class StatisticsService
         $spendingsByProject = $this->loadDirectDailySpendings($projects, $spendFrom, $spendTo, $query->includeVat);
         $leadsByProject = $this->loadLeadsByProject($projects, $spendFrom, $spendTo);
         $topPercentsByProject = $this->loadSearchApiDailyTopPercents($projects, $spendFrom, $spendTo);
-        $today = Carbon::today();
         $windows = [];
         foreach ($this->buildFactBuckets($query->detailLevel, $gridMonth, $query->dateFrom, $query->dateTo) as $key => [$bucketFrom, $bucketTo]) {
-            $window = StatisticsFactWindow::resolveForFact(
+            $windows[$key] = [
+                ...StatisticsFactWindow::resolve(
+                    $bucketFrom,
+                    $bucketTo,
+                    $query->detailLevel,
+                    $gridMonth,
+                    $query->dateFrom,
+                    $this->accumulateData,
+                ),
                 $bucketFrom,
-                $bucketTo,
-                $query->detailLevel,
-                $gridMonth,
-                $query->dateFrom,
-                $this->accumulateData,
-                $today,
-            );
-            if ($window !== null) {
-                $windows[$key] = $window;
-            }
+            ];
         }
-        $monthEnd = $gridMonth->copy()->endOfMonth()->startOfDay();
-        if ($query->isSingleMonthPeriod() && $monthEnd->lt($today)) {
-            $windows['closing'] = [$gridMonth->copy()->startOfMonth()->startOfDay(), $monthEnd];
+        if ($query->isSingleMonthPeriod()) {
+            $windows['closing'] = [$spendFrom, $spendTo];
         }
         $seo = $this->projectKpiFacts->seoFactsForStatistics(
             $projects->where('project_type', ProjectType::SEO_PROMOTION)->pluck('id')->map(fn ($id) => (int) $id)->values()->all(),
@@ -978,7 +975,6 @@ class StatisticsService
 
             if ($factWindow === null) {
                 $budgetFact = null;
-                $leadsFact = null;
                 $visitsFact = null;
                 $conversionsFact = null;
                 $topPercentFact = null;
@@ -987,16 +983,17 @@ class StatisticsService
                 $budgetFact = $budgetIndex === null
                     ? null
                     : $this->sumDirectSpendForRange($spendByDay, $factFrom, $factTo);
-                $leadsFact = $leadsIndex === null
-                    ? null
-                    : $this->sumLeadCountsForRange($leadsByDay, $factFrom, $factTo);
-                $visitsFact = $projectType === ProjectType::SEO_PROMOTION
-                    ? ($seoFactsByWindow[$key]['visits'] ?? null)
-                    : $this->sumLeadCountsForRange($visitsByDay, $factFrom, $factTo);
-                $conversionsFact = $projectType === ProjectType::SEO_PROMOTION
-                    ? ($seoFactsByWindow[$key]['conversions'] ?? null)
-                    : $this->sumLeadCountsForRange($conversionsByDay, $factFrom, $factTo);
+                $visitsFact = $this->sumLeadCountsForRange($visitsByDay, $factFrom, $factTo);
+                $conversionsFact = $this->sumLeadCountsForRange($conversionsByDay, $factFrom, $factTo);
                 $topPercentFact = $this->averageTopPercentForRange($topPercentsByDay, $factFrom, $factTo);
+            }
+
+            $leadsFact = $leadsIndex !== null && $bucketFrom->toDateString() <= (array_key_last($leadsByDay) ?? '')
+                ? $this->sumLeadCountsForRange($leadsByDay, $from, $to)
+                : null;
+            if ($projectType === ProjectType::SEO_PROMOTION) {
+                $visitsFact = $seoFactsByWindow[$key]['visits'] ?? null;
+                $conversionsFact = $seoFactsByWindow[$key]['conversions'] ?? null;
             }
 
             $bucketDays = $from->diffInDays($to) + 1;
@@ -1273,7 +1270,7 @@ class StatisticsService
     ): array {
         $projectIds = $projects->pluck('id')->map(fn ($id) => (int) $id)->filter()->values()->all();
 
-        return $this->projectKpiFacts->leadsByDayForProjects($projectIds, $from, $to);
+        return $this->projectKpiFacts->leadsByDayForProjects($projectIds, $from, $to, closedDaysOnly: true);
     }
 
     /**
@@ -1479,7 +1476,7 @@ class StatisticsService
             $projects->where('project_type', ProjectType::SEO_PROMOTION)->pluck('id')->map(fn ($id) => (int) $id)->values()->all(),
             $spendFrom,
             $spendTo,
-            $spendTo->lt(Carbon::today()) ? ['closing' => [$spendFrom, $spendTo]] : [],
+            ['closing' => [$spendFrom, $spendTo]],
             true,
         );
         $visitsByProject = $this->loadVisitsByProject($projects, $spendFrom, $spendTo, $seo['visits']);

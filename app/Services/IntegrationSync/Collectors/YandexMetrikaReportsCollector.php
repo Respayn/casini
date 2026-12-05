@@ -52,7 +52,10 @@ class YandexMetrikaReportsCollector implements IntegrationSyncCollector
     {
         return $this->sync(
             $context->projectId,
-            fn (string $syncEnabledAt) => $this->syncPeriod->nightly($context->targetDate, $syncEnabledAt),
+            fn (string $syncEnabledAt, string $timezone) => $this->syncPeriod->nightly(
+                Carbon::parse($context->targetDate->toDateString(), $timezone),
+                $syncEnabledAt,
+            ),
             $context->targetDate,
         );
     }
@@ -65,12 +68,15 @@ class YandexMetrikaReportsCollector implements IntegrationSyncCollector
     ): IntegrationSyncResult {
         return $this->sync(
             $projectId,
-            fn (string $_syncEnabledAt) => $this->syncPeriod->requestedRange($from, $to),
+            fn (string $_syncEnabledAt, string $timezone) => $this->syncPeriod->requestedRange(
+                Carbon::parse($from->toDateString(), $timezone),
+                Carbon::parse($to->toDateString(), $timezone),
+            ),
         );
     }
 
     /**
-     * @param  callable(string): ?DateTimeRange  $resolvePeriod
+     * @param  callable(string, string): ?DateTimeRange  $resolvePeriod
      */
     private function sync(int $projectId, callable $resolvePeriod, ?Carbon $nightlyDate = null): IntegrationSyncResult
     {
@@ -81,14 +87,25 @@ class YandexMetrikaReportsCollector implements IntegrationSyncCollector
             return IntegrationSyncResult::failure('Нет настроенной интеграции Яндекс Метрики', requeue: false);
         }
 
-        $period = $resolvePeriod((string) $settings['sync_enabled_at']);
+        try {
+            $settings = $this->reportsSync->confirmCounterTimezone($projectId, $settings);
+        } catch (Throwable $e) {
+            return IntegrationSyncResult::failure(SafeLogger::publicMessage($e), requeue: true);
+        }
+
+        $reports = $this->reportsSync->readyReports($settings);
+        if ($reports === []) {
+            return IntegrationSyncResult::failure('Нет настроенной интеграции Яндекс Метрики', requeue: false);
+        }
+
+        $timezone = YandexMetrikaTimezone::calendarTimezone($settings);
+        $period = $resolvePeriod((string) $settings['sync_enabled_at'], $timezone);
 
         if ($period === null) {
             return IntegrationSyncResult::success();
         }
 
         if ($nightlyDate !== null) {
-            $timezone = YandexMetrikaTimezone::calendarTimezone($settings);
             $closesAt = Carbon::parse($nightlyDate->toDateString(), $timezone)->addDay();
             $now = Carbon::now($timezone);
             if ($now->lt($closesAt)) {

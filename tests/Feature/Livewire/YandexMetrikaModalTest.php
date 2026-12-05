@@ -311,6 +311,29 @@ class YandexMetrikaModalTest extends TestCase
     }
 
     #[Test]
+    public function test_reauthorizing_yandex_metrika_keeps_the_saved_counter_and_goals(): void
+    {
+        $integration = Integration::query()->where('code', 'yandex_metrika')->firstOrFail();
+        $this->fakeCountersResponse();
+
+        Livewire::actingAs($this->createUserWithAgency())
+            ->test('pages::system-settings.client-project-form')
+            ->set('clientProjectForm.projectType', ProjectType::SEO_PROMOTION->value)
+            ->call('setIntegrationSettings', $integration->id, [
+                'is_enabled' => true,
+                'reports' => ['goals_search_engines' => true],
+                'counter_id' => 12345678,
+                'goals' => [101, 202],
+                'oauth_token' => 'old-token',
+            ])
+            ->call('selectIntegration', 'yandex_metrika')
+            ->call('applyYandexMetrikaOAuthTokens', ['oauth_token' => 'new-token'])
+            ->assertSet('selectedIntegration.settings.oauth_token', 'new-token')
+            ->assertSet('selectedIntegration.settings.counter_id', 12345678)
+            ->assertSet('selectedIntegration.settings.goals', [101, 202]);
+    }
+
+    #[Test]
     public function test_load_yandex_metrika_counters_empty_token_returns_error(): void
     {
         $user = $this->createUserWithAgency();

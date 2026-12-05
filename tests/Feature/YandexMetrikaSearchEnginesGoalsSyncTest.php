@@ -18,6 +18,7 @@ use Database\Seeders\IntegrationSeeder;
 use DateTimeImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\Test;
 use Src\Domain\Reports\ReportPeriodBuckets;
 use Src\Domain\ValueObjects\DateTimeRange;
@@ -165,8 +166,41 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
     }
 
     #[Test]
+    public function test_confirmed_timezone_updates_only_the_selected_counter(): void
+    {
+        $project = Project::factory()->create();
+        $integration = Integration::query()->where('code', 'yandex_metrika')->firstOrFail();
+        $row = IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => ['oauth_token' => 'token', 'counter_id' => 1122, 'counter_time_zone' => 'Asia/Yekaterinburg', 'goals' => [111]],
+        ]);
+        Http::fake(['https://api-metrika.yandex.net/management/v1/counter/1122' => Http::response([
+            'counter' => ['time_zone_name' => 'Europe/Moscow'],
+        ])]);
+        $sync = app(YandexMetrikaReportsSync::class);
+        $oldSettings = $row->settings;
+        $this->assertSame('Europe/Moscow', $sync->confirmCounterTimezone($project->id, $oldSettings)['counter_time_zone']);
+        $this->assertSame([111], $row->refresh()->settings['goals']);
+
+        $row->update(['settings' => array_replace($row->settings, ['counter_id' => 3344, 'counter_time_zone' => 'UTC'])]);
+        try {
+            $sync->confirmCounterTimezone($project->id, $oldSettings);
+            $this->fail('Ожидалась ошибка после смены счётчика');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('изменились', $exception->getMessage());
+        }
+
+        $this->assertSame('UTC', $row->refresh()->settings['counter_time_zone']);
+    }
+
+    #[Test]
     public function test_command_writes_conversions_for_enabled_report(): void
     {
+        Http::fake([
+            'https://api-metrika.yandex.net/management/v1/counter/*' => Http::response(['counter' => ['time_zone_name' => 'Europe/Moscow']]),
+        ]);
         $project = Project::factory()->create();
         $integration = Integration::query()->where('code', 'yandex_metrika')->firstOrFail();
 
@@ -235,6 +269,9 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
 
     public function test_closed_month_command_confirms_every_selected_goal_including_zero(): void
     {
+        Http::fake([
+            'https://api-metrika.yandex.net/management/v1/counter/*' => Http::response(['counter' => ['time_zone_name' => 'Europe/Moscow']]),
+        ]);
         $project = Project::factory()->create();
         $integration = Integration::query()->where('code', 'yandex_metrika')->firstOrFail();
         IntegrationProject::query()->create([

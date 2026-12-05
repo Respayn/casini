@@ -11,13 +11,16 @@ class YandexMetrikaTimezone
     /** @param array<string, mixed> $settings */
     public static function calendarTimezone(array $settings): string
     {
-        $timezone = trim((string) ($settings['counter_time_zone'] ?? ''));
+        return self::parse($settings['counter_time_zone'] ?? null) ?? config('app.timezone', 'UTC');
+    }
 
-        if (in_array($timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
-            return $timezone;
-        }
+    public static function parse(mixed $value): ?string
+    {
+        $timezone = is_string($value) ? trim($value) : '';
 
-        return config('app.timezone', 'UTC');
+        return in_array($timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)
+            ? $timezone
+            : null;
     }
 
     /**

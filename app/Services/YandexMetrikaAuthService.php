@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\YandexMetrikaTimezone;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use Illuminate\Support\Facades\Http;
@@ -39,6 +40,18 @@ class YandexMetrikaAuthService
         } catch (GuzzleException $e) {
             throw new \RuntimeException('Yandex Metrika auth failed: '.$e->getMessage());
         }
+    }
+
+    public function counterTimezone(string $token, int $counterId): string
+    {
+        $response = Http::withToken($token)->withoutRedirecting()->timeout(15)
+            ->get('https://api-metrika.yandex.net/management/v1/counter/'.$counterId);
+
+        $timezone = $response->successful()
+            ? YandexMetrikaTimezone::parse($response->json('counter.time_zone_name'))
+            : null;
+
+        return $timezone ?? throw new \RuntimeException('Не удалось подтвердить часовой пояс счётчика Яндекс Метрики');
     }
 
     /**

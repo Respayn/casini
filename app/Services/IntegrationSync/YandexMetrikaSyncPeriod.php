@@ -24,7 +24,7 @@ class YandexMetrikaSyncPeriod
      */
     public function range(Carbon $from, Carbon $to, string $syncEnabledAt): ?DateTimeRange
     {
-        $enabledAt = $this->parseDate($syncEnabledAt);
+        $enabledAt = $this->parseDate($syncEnabledAt, $to->timezoneName);
 
         if ($enabledAt === null) {
             return null;
@@ -36,7 +36,7 @@ class YandexMetrikaSyncPeriod
             return null;
         }
 
-        $from = $from->copy()->startOfMonth()->startOfDay();
+        $from = Carbon::parse($from->toDateString(), $to->timezoneName)->startOfMonth();
         $enabledMonth = $enabledAt->copy()->startOfMonth();
 
         if ($from->lessThan($enabledMonth)) {
@@ -62,7 +62,7 @@ class YandexMetrikaSyncPeriod
         return new DateTimeRange($from->toDateTimeImmutable(), $to->toDateTimeImmutable());
     }
 
-    private function parseDate(string $value): ?Carbon
+    private function parseDate(string $value, string $timezone): ?Carbon
     {
         $value = trim($value);
 
@@ -71,7 +71,7 @@ class YandexMetrikaSyncPeriod
         }
 
         try {
-            return Carbon::parse($value)->startOfDay();
+            return Carbon::parse(Carbon::parse($value, $timezone)->toDateString(), $timezone);
         } catch (\Throwable) {
             return null;
         }

@@ -9,6 +9,7 @@ use App\Models\YandexMetrikaGoalConversion;
 use App\Services\YandexMetrikaService;
 use Database\Seeders\IntegrationSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -20,6 +21,9 @@ class YandexMetrikaConversionsGoalsSyncTest extends TestCase
     {
         parent::setUp();
         $this->seed(IntegrationSeeder::class);
+        Http::fake([
+            'https://api-metrika.yandex.net/management/v1/counter/*' => Http::response(['counter' => ['time_zone_name' => 'Europe/Moscow']]),
+        ]);
     }
 
     #[Test]

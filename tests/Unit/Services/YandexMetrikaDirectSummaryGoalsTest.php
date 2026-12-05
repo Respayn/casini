@@ -28,6 +28,7 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 3,
                 'data' => [
                     [
                         'dimensions' => [['id' => '111', 'name' => 'Заявка']],
@@ -83,6 +84,7 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
             }))
             ->andReturn(
                 [
+                    'total_rows' => 1,
                     'data' => [
                         [
                             'dimensions' => [['id' => '333', 'name' => 'Заявка'], ['name' => '2026-07-20']],
@@ -91,6 +93,7 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
                     ],
                 ],
                 [
+                    'total_rows' => 1,
                     'data' => [
                         [
                             'dimensions' => [['id' => '333', 'name' => 'Заявка'], ['name' => '2026-08-03']],
@@ -132,6 +135,7 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 3,
                 'data' => [
                     [
                         'dimensions' => [
@@ -184,6 +188,7 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
     {
         $client = Mockery::mock(YandexMetrikaClientInterface::class);
         $client->shouldReceive('getVisitsReport')->once()->andReturn([
+            'total_rows' => 2,
             'data' => [
                 ['dimensions' => [['id' => '111', 'name' => 'Заявка']], 'metrics' => [7]],
                 ['dimensions' => [['id' => '111', 'name' => 'Заявка']], 'metrics' => [2]],

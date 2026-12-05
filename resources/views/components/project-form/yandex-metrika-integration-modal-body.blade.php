@@ -1151,11 +1151,15 @@
                 && token === this.settings.oauth_token;
 
             if (this.goalCounterId !== counterId) {
-                this.goalCounterId = counterId;
                 this.goalSearchQuery = '';
-                this.savedGoalIds = [];
-                this.settings.goals = [];
                 this.goalOptions = [];
+
+                // Во время OAuth номер временно пустой. Сбрасываем выбор только при смене счётчика.
+                if (counterId) {
+                    this.goalCounterId = counterId;
+                    this.savedGoalIds = [];
+                    this.settings.goals = [];
+                }
             }
 
             this.goalsError = null;

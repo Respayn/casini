@@ -22,6 +22,10 @@ class YandexMetrikaGeoVisitsSyncTest extends TestCase
     public function test_sync_report_writes_visits_rows_for_geo(): void
     {
         $project = Project::factory()->create();
+        $repository = app(EloquentYandexMetrikaRepository::class);
+        $repository->upsertVisitsGeo($project->id, 'Казань', '2026-08-01', 'visits', 7);
+        $repository->upsertVisitsGeo($project->id, 'Казань', '2026-08-01', 'users', 3);
+        $repository->upsertVisitsGeo($project->id, 'Казань', '2026-07-01', 'visits', 9);
         $metrikaService = $this->createMock(YandexMetrikaService::class);
         $metrikaService->expects($this->once())->method('setupClientFromSettings');
         $metrikaService->expects($this->once())
@@ -66,6 +70,14 @@ class YandexMetrikaGeoVisitsSyncTest extends TestCase
         $this->assertSame(42, $row->visits);
         $this->assertSame(0, $row->visitors);
         $this->assertSame(0, $row->goal_reaches);
+        $this->assertDatabaseHas('yandex_metrika_visits_geo', [
+            'project_id' => $project->id, 'city' => 'Казань', 'month' => '2026-08-01',
+            'visits' => 0, 'visitors' => 3,
+        ]);
+        $this->assertDatabaseHas('yandex_metrika_visits_geo', [
+            'project_id' => $project->id, 'city' => 'Казань', 'month' => '2026-07-01',
+            'visits' => 9,
+        ]);
     }
 
     #[Test]

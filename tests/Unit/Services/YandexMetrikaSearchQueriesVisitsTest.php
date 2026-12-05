@@ -28,6 +28,7 @@ class YandexMetrikaSearchQueriesVisitsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 2,
                 'data' => [
                     [
                         'dimensions' => [['name' => 'купить диван']],
@@ -67,6 +68,7 @@ class YandexMetrikaSearchQueriesVisitsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 1,
                 'data' => [
                     [
                         'dimensions' => [['name' => 'купить диван']],
@@ -100,6 +102,7 @@ class YandexMetrikaSearchQueriesVisitsTest extends TestCase
     {
         $client = Mockery::mock(YandexMetrikaClientInterface::class);
         $client->shouldReceive('getVisitsReport')->once()->andReturn([
+            'total_rows' => 2,
             'data' => [
                 ['dimensions' => [['name' => 'а']], 'metrics' => [3]],
                 ['dimensions' => [['name' => 'б']], 'metrics' => [5]],
@@ -127,6 +130,7 @@ class YandexMetrikaSearchQueriesVisitsTest extends TestCase
         $client->shouldReceive('getVisitsReport')
             ->once()
             ->andReturn([
+                'total_rows' => 3,
                 'data' => [
                     [
                         'dimensions' => [['name' => 'ММК метиз']],

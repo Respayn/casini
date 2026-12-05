@@ -3,9 +3,9 @@
 namespace App\Console\Commands;
 
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
-use App\Support\YandexMetrikaTimezone;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
 use App\Services\YandexMetrika\YandexMetrikaReportsSync;
+use App\Support\YandexMetrikaTimezone;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Src\Domain\ValueObjects\DateTimeRange;
@@ -13,7 +13,7 @@ use Src\Domain\YandexMetrika\YandexMetrikaRepositoryInterface;
 use Throwable;
 
 /**
- * Ручной съём отчёта с месяца включения по сегодня. Ночью отчёты снимает collector yandex_metrika.
+ * Ручной съём отчёта с месяца включения по последний закрытый день. Ночью отчёты снимает collector yandex_metrika.
  */
 class SyncYandexMetrikaReportCommand extends Command
 {
@@ -64,6 +64,14 @@ class SyncYandexMetrikaReportCommand extends Command
         $settings = app(IntegrationProjectCredentials::class)->settingsFor($projectId, 'yandex_metrika') ?? [];
         if (! in_array($report, $reportsSync->readyReports($settings), true)) {
             $this->error('У проекта нет готовой интеграции для съёма целей из поиска.');
+
+            return self::FAILURE;
+        }
+
+        try {
+            $settings = $reportsSync->confirmCounterTimezone($projectId, $settings);
+        } catch (Throwable $e) {
+            $this->error($e->getMessage());
 
             return self::FAILURE;
         }

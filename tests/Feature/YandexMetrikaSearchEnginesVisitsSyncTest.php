@@ -10,6 +10,7 @@ use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use App\Services\YandexMetrikaService;
 use Database\Seeders\IntegrationSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Carbon;
 use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
@@ -24,6 +25,9 @@ class YandexMetrikaSearchEnginesVisitsSyncTest extends TestCase
     {
         parent::setUp();
         $this->seed(IntegrationSeeder::class);
+        Http::fake([
+            'https://api-metrika.yandex.net/management/v1/counter/*' => Http::response(['counter' => ['time_zone_name' => 'Europe/Moscow']]),
+        ]);
     }
 
     #[Test]

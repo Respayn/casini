@@ -79,6 +79,14 @@ interface YandexMetrikaRepositoryInterface
      */
     public function deleteGoalDirectSummaryInRange(int $projectId, string $dateFrom, string $dateTo): void;
 
+    public function zeroSearchQueriesMetricInMonths(int $projectId, string $fromMonth, string $toMonth, string $metric): void;
+
+    public function zeroGeoMetricInMonths(int $projectId, string $fromMonth, string $toMonth, string $metric): void;
+
+    public function deleteGoalConversionsInMonths(int $projectId, string $fromMonth, string $toMonth): void;
+
+    public function deleteGoalDirectCampaignsInMonths(int $projectId, string $fromMonth, string $toMonth): void;
+
     /**
      * Сохраняет конверсии из отчёта «Поисковые системы», не затирая визиты.
      * $month — календарный день Y-m-d.

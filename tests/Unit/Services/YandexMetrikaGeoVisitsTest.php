@@ -28,6 +28,7 @@ class YandexMetrikaGeoVisitsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 2,
                 'data' => [
                     [
                         'dimensions' => [['name' => 'Москва']],
@@ -70,6 +71,7 @@ class YandexMetrikaGeoVisitsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 2,
                 'data' => [
                     [
                         'dimensions' => [['name' => 'Москва'], ['name' => '2026-07']],
@@ -103,6 +105,7 @@ class YandexMetrikaGeoVisitsTest extends TestCase
     {
         $client = Mockery::mock(YandexMetrikaClientInterface::class);
         $client->shouldReceive('getVisitsReport')->once()->andReturn([
+            'total_rows' => 2,
             'data' => [
                 ['dimensions' => [['name' => 'Москва']], 'metrics' => [3]],
                 ['dimensions' => [['name' => 'Казань']], 'metrics' => [5]],
@@ -119,6 +122,23 @@ class YandexMetrikaGeoVisitsTest extends TestCase
         ], Carbon::parse('2026-08-18'));
 
         $this->assertSame(8, $count);
+    }
+
+    public function test_geo_loads_all_pages_and_rejects_a_missing_page(): void
+    {
+        $date = Carbon::parse('2026-08-18');
+        $client = Mockery::mock(YandexMetrikaClientInterface::class);
+        foreach ([1 => 'Москва', 2 => 'Казань'] as $offset => $city) {
+            $client->shouldReceive('getVisitsReport')->once()
+                ->with(Mockery::on(fn ($params) => $params['offset'] === $offset && $params['accuracy'] === 'full'))
+                ->andReturn(['total_rows' => 2, 'data' => [['dimensions' => [['name' => $city]], 'metrics' => [10]]]]);
+        }
+        $this->assertSame(['Москва', 'Казань'], array_column($this->makeService($client)->fetchGeoVisitsStats($date, $date), 'city'));
+
+        $incomplete = Mockery::mock(YandexMetrikaClientInterface::class);
+        $incomplete->shouldReceive('getVisitsReport')->once()->andReturn(['total_rows' => 2, 'data' => []]);
+        $this->expectExceptionMessage('Failed to get geography visits report');
+        $this->makeService($incomplete)->fetchGeoVisitsStats($date, $date);
     }
 
     private function makeService(YandexMetrikaClientInterface $client): YandexMetrikaService

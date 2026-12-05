@@ -515,6 +515,34 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
         }
     }
 
+    public function zeroSearchQueriesMetricInMonths(int $projectId, string $fromMonth, string $toMonth, string $metric): void
+    {
+        EloquentYandexMetrikaVisitsSearchQueries::query()->where('project_id', $projectId)
+            ->whereBetween('month', [$fromMonth, $toMonth])
+            ->update([$metric === 'users' ? 'visitors' : 'visits' => 0]);
+    }
+
+    public function zeroGeoMetricInMonths(int $projectId, string $fromMonth, string $toMonth, string $metric): void
+    {
+        EloquentYandexMetrikaVisitsGeo::query()->where('project_id', $projectId)
+            ->whereBetween('month', [$fromMonth, $toMonth])
+            ->update([$metric === 'users' ? 'visitors' : 'visits' => 0]);
+    }
+
+    public function deleteGoalConversionsInMonths(int $projectId, string $fromMonth, string $toMonth): void
+    {
+        EloquentYandexMetrikaGoalConversion::query()->where('project_id', $projectId)
+            ->whereBetween('month', [$fromMonth, $toMonth])
+            ->delete();
+    }
+
+    public function deleteGoalDirectCampaignsInMonths(int $projectId, string $fromMonth, string $toMonth): void
+    {
+        EloquentYandexMetrikaGoalDirectCampaign::query()->where('project_id', $projectId)
+            ->whereBetween('month', [$fromMonth, $toMonth])
+            ->delete();
+    }
+
     private function mapSearchEnginesStatsToEntity(EloquentYandexMetrikaSearchEnginesStats $stats): YandexMetrikaSearchEnginesStats
     {
         return YandexMetrikaSearchEnginesStats::restore($stats->toArray());

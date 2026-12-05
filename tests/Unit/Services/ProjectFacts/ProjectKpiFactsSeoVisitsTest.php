@@ -49,7 +49,9 @@ class ProjectKpiFactsSeoVisitsTest extends TestCase
         $second = Carbon::parse('2026-11-02');
         $third = Carbon::parse('2026-11-03');
         $end = Carbon::parse('2026-11-30');
-        $result = $this->makeService(Mockery::mock(IntegrationProjectCredentials::class), $repository)->seoFactsForStatistics(
+        $credentials = $this->createStub(IntegrationProjectCredentials::class);
+        $credentials->method('mapByProjects')->willReturn(collect());
+        $result = $this->makeService($credentials, $repository)->seoFactsForStatistics(
             [5, 6], $first, $end,
             ['first' => [$first, $second], 'three' => [$first, $third], 'closing' => [$first, $end]],
             allowLegacyMonthlyTotal: false,
@@ -67,6 +69,32 @@ class ProjectKpiFactsSeoVisitsTest extends TestCase
                 'closing' => ['visits' => null, 'conversions' => 17],
             ],
         ], $result['windows']);
+    }
+
+    public function test_statistics_uses_each_counter_midnight_for_its_own_data(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-05 00:30:00', 'UTC'));
+        $date = Carbon::parse('2026-12-04', 'UTC');
+        $credentials = $this->createStub(IntegrationProjectCredentials::class);
+        $credentials->method('integrationFromMap')->willReturnCallback(fn ($map, int $id) => (object) [
+            'settings' => ['counter_time_zone' => $id === 5 ? 'Europe/Moscow' : 'America/New_York'],
+        ]);
+        $repository = $this->createStub(YandexMetrikaRepositoryInterface::class);
+        $repository->method('getSearchEnginesStatsForProjects')->willReturn(array_map(
+            fn (int $id) => YandexMetrikaSearchEnginesStats::restore([
+                'project_id' => $id, 'search_engine' => 'yandex', 'month' => '2026-12-04',
+                'grain' => 'day', 'visits' => 222, 'conversions' => 1,
+            ]),
+            [5, 6]
+        ));
+
+        $facts = $this->makeService($credentials, $repository)->seoFactsForStatistics(
+            [5, 6], $date, $date, ['day_4' => [$date, $date]], false,
+        );
+
+        $this->assertSame(222, $facts['windows'][5]['day_4']['visits']);
+        $this->assertArrayNotHasKey(6, $facts['windows']);
+        $this->assertArrayNotHasKey(6, $facts['visits']);
     }
 
     public function test_month_grain_row_requires_a_full_month_and_monthly_fallback(): void

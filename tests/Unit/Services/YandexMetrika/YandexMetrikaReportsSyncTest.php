@@ -39,7 +39,7 @@ class YandexMetrikaReportsSyncTest extends TestCase
         $metrikaService->expects($this->once())
             ->method('fetchConversionsGoalsStats')
             ->with(
-                $this->callback(fn (Carbon $from): bool => $from->toDateString() === '2026-09-29'),
+                $this->callback(fn (Carbon $from): bool => $from->toDateString() === '2026-09-01'),
                 $this->callback(fn (Carbon $to): bool => $to->toDateString() === $lastDay && $to->timezoneName === $expectedTimezone),
                 [101],
                 $this->anything(),
@@ -77,6 +77,7 @@ class YandexMetrikaReportsSyncTest extends TestCase
         $credentials->method('settingsFor')->willReturn($settings);
         $sync = $this->createMock(YandexMetrikaReportsSync::class);
         $sync->method('readyReports')->willReturn([$report]);
+        $sync->expects($this->exactly(2))->method('confirmCounterTimezone')->with(7, $settings)->willReturn($settings);
         $sync->expects($this->once())->method('syncReport')->with(
             7, $settings, $report,
             $this->callback(fn (Carbon $from): bool => $from->toDateString() === '2026-09-01'),
@@ -91,4 +92,20 @@ class YandexMetrikaReportsSyncTest extends TestCase
         $this->travelTo(Carbon::parse('2026-09-30 21:00:00', 'UTC'));
         $this->assertTrue($collector->collect($context)->ok);
     }
+    public function test_unconfirmed_counter_timezone_stops_nightly_and_manual_collectors(): void
+    {
+        $credentials = $this->createStub(IntegrationProjectCredentials::class);
+        $credentials->method('settingsFor')->willReturn(['sync_enabled_at' => '2026-09-01']);
+        $sync = $this->createMock(YandexMetrikaReportsSync::class);
+        $sync->method('readyReports')->willReturn([YandexMetrikaReportsSync::VISITS_SEARCH_ENGINES]);
+        $sync->expects($this->exactly(2))->method('confirmCounterTimezone')
+            ->willThrowException(new \RuntimeException('Не удалось подтвердить часовой пояс'));
+        $sync->expects($this->never())->method('syncReport');
+
+        $collector = new YandexMetrikaReportsCollector($credentials, $sync, new YandexMetrikaSyncPeriod);
+        $date = Carbon::parse('2026-09-30', 'UTC');
+        $this->assertTrue($collector->collect(new IntegrationSyncCollectContext(7, $date))->requeue);
+        $this->assertSame('Не удалось подтвердить часовой пояс', $collector->collectRange(7, $date, $date)->error);
+    }
+
 }

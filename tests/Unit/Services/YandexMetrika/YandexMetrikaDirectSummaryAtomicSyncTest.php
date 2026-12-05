@@ -25,6 +25,7 @@ class YandexMetrikaDirectSummaryAtomicSyncTest extends TestCase
         $repository = $this->createMock(YandexMetrikaRepositoryInterface::class);
         $repository->expects($this->never())->method('deleteGoalDirectSummaryInRange');
         $repository->expects($this->never())->method('upsertGoalDirectSummary');
+        $repository->expects($this->never())->method('deleteGoalDirectCampaignsInMonths');
         $repository->expects($this->never())->method('upsertGoalDirectCampaigns');
 
         $sync = new YandexMetrikaReportsSync(
@@ -67,6 +68,9 @@ class YandexMetrikaDirectSummaryAtomicSyncTest extends TestCase
         $repository->expects($this->once())
             ->method('upsertGoalDirectSummary')
             ->with(11, []);
+        $repository->expects($this->once())
+            ->method('deleteGoalDirectCampaignsInMonths')
+            ->with(11, '2026-09-01', '2026-09-01');
         $repository->expects($this->once())
             ->method('upsertGoalDirectCampaigns')
             ->with(11, []);
