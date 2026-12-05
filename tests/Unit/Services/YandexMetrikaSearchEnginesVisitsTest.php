@@ -28,13 +28,14 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 2,
                 'data' => [
                     [
-                        'dimensions' => [['id' => 'yandex', 'name' => 'Яндекс']],
+                        'dimensions' => [['id' => 'yandex', 'name' => 'Яндекс'], ['name' => '2026-08-18']],
                         'metrics' => [12],
                     ],
                     [
-                        'dimensions' => [['id' => 'google', 'name' => 'Google']],
+                        'dimensions' => [['id' => 'google', 'name' => 'Google'], ['name' => '2026-08-18']],
                         'metrics' => [4],
                     ],
                 ],
@@ -73,6 +74,7 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
             }))
             ->andReturn(
                 [
+                    'total_rows' => 1,
                     'data' => [
                         [
                             'dimensions' => [['id' => 'yandex', 'name' => 'Яндекс'], ['name' => '2026-07-15']],
@@ -81,6 +83,7 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
                     ],
                 ],
                 [
+                    'total_rows' => 1,
                     'data' => [
                         [
                             'dimensions' => [['id' => 'yandex', 'name' => 'Яндекс'], ['name' => '2026-08-10']],
@@ -120,8 +123,9 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 1,
                 'data' => [
-                    ['dimensions' => [['id' => 'yandex', 'name' => 'Яндекс']], 'metrics' => [10]],
+                    ['dimensions' => [['id' => 'yandex', 'name' => 'Яндекс'], ['name' => '2026-08-18']], 'metrics' => [10]],
                 ],
             ]);
 
@@ -176,9 +180,10 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
                 && $params['date1'] === '2026-08-18' && $params['date2'] === '2026-08-18'
                 && $params['attribution'] === 'cross_device_last_significant'))
             ->andReturn([
+            'total_rows' => 2,
             'data' => [
-                ['dimensions' => [['id' => 'yandex', 'name' => 'Яндекс']], 'metrics' => [7]],
-                ['dimensions' => [['id' => 'google', 'name' => 'Google']], 'metrics' => [2]],
+                ['dimensions' => [['id' => 'yandex', 'name' => 'Яндекс'], ['name' => '2026-08-18']], 'metrics' => [7]],
+                ['dimensions' => [['id' => 'google', 'name' => 'Google'], ['name' => '2026-08-18']], 'metrics' => [2]],
             ],
         ]);
 

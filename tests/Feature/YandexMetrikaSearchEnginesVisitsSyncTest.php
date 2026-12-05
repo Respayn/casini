@@ -80,6 +80,12 @@ class YandexMetrikaSearchEnginesVisitsSyncTest extends TestCase
     public function test_failed_sync_preserves_previous_visits_and_successful_empty_sync_records_zero(): void
     {
         $project = Project::factory()->create();
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => Integration::query()->where('code', 'yandex_metrika')->firstOrFail()->id,
+            'is_enabled' => true,
+            'settings' => [],
+        ]);
         $row = YandexMetrikaSearchEnginesStats::query()->create([
             'project_id' => $project->id,
             'search_engine' => 'yandex',

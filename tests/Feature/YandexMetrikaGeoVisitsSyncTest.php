@@ -2,12 +2,15 @@
 
 namespace Tests\Feature;
 
+use App\Models\Integration;
+use App\Models\IntegrationProject;
 use App\Models\Project;
 use App\Models\YandexMetrikaVisitsGeo;
 use App\Repositories\IntegrationRepository;
 use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
 use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use App\Services\YandexMetrikaService;
+use Database\Seeders\IntegrationSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Carbon;
 use PHPUnit\Framework\Attributes\Test;
@@ -40,25 +43,33 @@ class YandexMetrikaGeoVisitsSyncTest extends TestCase
                 ],
             ]);
 
+        $this->seed(IntegrationSeeder::class);
+        $settings = [
+            'oauth_token' => 'token',
+            'oauth_yandex_login' => 'login',
+            'counter_id' => 12345678,
+            'visits_metric' => 'visits',
+            'reports' => ['visits_geo' => true],
+        ];
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => Integration::query()->where('code', 'yandex_metrika')->firstOrFail()->id,
+            'is_enabled' => true,
+            'settings' => $settings,
+        ]);
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,
             app(EloquentYandexMetrikaRepository::class),
-            $this->createStub(IntegrationRepository::class),
+            app(IntegrationRepository::class),
             new YandexMetrikaSyncPeriod,
         );
 
         $sync->syncReport(
             $project->id,
-            [
-                'oauth_token' => 'token',
-                'oauth_yandex_login' => 'login',
-                'counter_id' => 12345678,
-                'visits_metric' => 'visits',
-                'reports' => ['visits_geo' => true],
-            ],
+            $settings,
             YandexMetrikaReportsSync::VISITS_GEO,
             Carbon::parse('2026-08-01'),
-            Carbon::parse('2026-08-18'),
+            Carbon::parse('2026-08-31'),
         );
 
         $row = YandexMetrikaVisitsGeo::query()

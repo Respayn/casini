@@ -29,19 +29,23 @@ class YandexMetrikaSearchVisitsMetricSyncTest extends TestCase
         $repository->expects($this->once())->method('zeroSearchEnginesVisitsInRange');
         $repository->expects($this->exactly(2))->method('upsertSearchEnginesVisits');
 
+        $settings = [
+            'visits_metric' => YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS,
+            'search_engines_all' => true,
+        ];
+        $integrations = $this->createPartialMock(IntegrationRepository::class, ['findEnabledProjectIntegration']);
+        $integrations->method('findEnabledProjectIntegration')->willReturn(new \App\Models\IntegrationProject(['settings' => $settings]));
+
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,
             $repository,
-            $this->createStub(IntegrationRepository::class),
+            $integrations,
             new YandexMetrikaSyncPeriod,
         );
 
         $sync->syncReport(
             22,
-            [
-                'visits_metric' => YandexMetrikaIntegrationSettingsData::VISITS_METRIC_USERS,
-                'search_engines_all' => true,
-            ],
+            $settings,
             YandexMetrikaReportsSync::VISITS_SEARCH_ENGINES,
             Carbon::parse('2026-09-01'),
             Carbon::parse('2026-09-02'),

@@ -216,10 +216,8 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
         EloquentYandexMetrikaGoalDirectSummary::query()
             ->where('project_id', $projectId)
             ->where('grain', MetrikaStatsGrain::Day->value)
-            ->whereBetween('month', [
-                Carbon::parse($dateFrom)->toDateString(),
-                Carbon::parse($dateTo)->toDateString(),
-            ])
+            ->where('month', '>=', $dateFrom)
+            ->where('month', '<', Carbon::parse($dateTo)->addDay()->toDateString())
             ->delete();
     }
 
@@ -445,7 +443,7 @@ class EloquentYandexMetrikaRepository implements YandexMetrikaRepositoryInterfac
         }
 
         if ($period->end !== null) {
-            $query->where('month', '<=', $period->end->format('Y-m-d'));
+            $query->where('month', '<', $period->end->modify('+1 day')->format('Y-m-d'));
         }
 
         return $query->get()

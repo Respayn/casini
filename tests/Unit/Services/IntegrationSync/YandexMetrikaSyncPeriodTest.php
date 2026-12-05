@@ -77,14 +77,14 @@ class YandexMetrikaSyncPeriodTest extends TestCase
         $this->assertSame(['2026-10-01', '2026-10-31'], $this->dates($period));
     }
 
-    public function test_requested_range_starts_from_first_day_of_from_month(): void
+    public function test_requested_range_preserves_first_requested_day(): void
     {
         $period = $this->syncPeriod->requestedRange(
             Carbon::parse('2026-10-15'),
             Carbon::parse('2026-11-05'),
         );
 
-        $this->assertSame(['2026-10-01', '2026-11-05'], $this->dates($period));
+        $this->assertSame(['2026-10-15', '2026-11-05'], $this->dates($period));
     }
 
     /**

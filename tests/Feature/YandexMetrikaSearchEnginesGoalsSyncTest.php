@@ -76,14 +76,14 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
         $client->expects($this->exactly(3))->method('getVisitsReport')
             ->with($this->callback(fn (array $params): bool => $params['metrics'] === 'ym:s:goal111reaches,ym:s:goal222reaches'
                 && ! array_key_exists('timezone', $params)))
-            ->willReturn(['data' => [[
+            ->willReturn(['total_rows' => 2, 'data' => [[
                 'dimensions' => [['id' => 'yandex', 'name' => 'Yandex'], ['name' => '2026-08-01']],
                 'metrics' => [8, 0],
             ], [
                 'dimensions' => [['id' => 'yandex', 'name' => 'Yandex'], ['name' => '2026-09-01']],
                 'metrics' => [9, 2],
             ]]]);
-        $client->expects($this->exactly(3))->method('getGoals')
+        $client->expects($this->exactly(2))->method('getGoals')
             ->willReturn(['goals' => [
                 ['id' => 111, 'name' => 'Заявка'],
                 ['id' => 222, 'name' => 'Звонок'],
@@ -92,24 +92,31 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
         $factory->method('create')->willReturn($client);
         $metrikaService = new YandexMetrikaService($factory, new YandexMetrikaFiltersBuilder, app(AgencyRepository::class));
 
+        $settings = [
+            'oauth_token' => 'token',
+            'oauth_yandex_login' => 'login',
+            'counter_id' => 12345678,
+            'counter_time_zone' => 'Europe/Moscow',
+            'goals' => [111, 222],
+            'goals_metric' => 'target_visits',
+            'reports' => ['goals_search_engines' => true],
+        ];
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => Integration::query()->where('code', 'yandex_metrika')->firstOrFail()->id,
+            'is_enabled' => true,
+            'settings' => $settings,
+        ]);
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,
             app(EloquentYandexMetrikaRepository::class),
-            $this->createStub(IntegrationRepository::class),
+            app(IntegrationRepository::class),
             new YandexMetrikaSyncPeriod,
         );
 
         $collect = fn (string $until) => $sync->syncReport(
             $project->id,
-            [
-                'oauth_token' => 'token',
-                'oauth_yandex_login' => 'login',
-                'counter_id' => 12345678,
-                'counter_time_zone' => 'Europe/Moscow',
-                'goals' => [111, 222],
-                'goals_metric' => 'target_visits',
-                'reports' => ['goals_search_engines' => true],
-            ],
+            $settings,
             YandexMetrikaReportsSync::GOALS_SEARCH_ENGINES,
             Carbon::parse('2026-08-01'),
             Carbon::parse($until),
@@ -157,7 +164,7 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
         $this->assertCount(4, $repository->getSearchEngineGoals($project->id, $month));
 
         $collect('2026-08-18');
-        $this->assertSame([], $repository->getSearchEngineGoals($project->id, $month));
+        $this->assertCount(4, $repository->getSearchEngineGoals($project->id, $month));
         $this->assertSame(8, YandexMetrikaSearchEngineGoal::query()
             ->where('project_id', $project->id)->where('search_engine', 'yandex')->where('goal_id', 111)->value('conversions'));
 

@@ -5,6 +5,7 @@ namespace App\Services\IntegrationSync\Collectors;
 use App\Contracts\IntegrationSyncCollector;
 use App\Data\IntegrationSync\IntegrationSyncCollectContext;
 use App\Data\IntegrationSync\IntegrationSyncResult;
+use App\Exceptions\YandexMetrikaAccessDenied;
 use App\Models\Project;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
 use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
@@ -89,6 +90,8 @@ class YandexMetrikaReportsCollector implements IntegrationSyncCollector
 
         try {
             $settings = $this->reportsSync->confirmCounterTimezone($projectId, $settings);
+        } catch (YandexMetrikaAccessDenied $e) {
+            return IntegrationSyncResult::failure($e->getMessage(), requeue: false);
         } catch (Throwable $e) {
             return IntegrationSyncResult::failure(SafeLogger::publicMessage($e), requeue: true);
         }
@@ -119,9 +122,20 @@ class YandexMetrikaReportsCollector implements IntegrationSyncCollector
         $from = Carbon::instance($period->getStart());
         $to = Carbon::instance($period->getEnd());
 
+        $replay = null;
+        if ($nightlyDate !== null && $to->day === 1) {
+            $previousMonthEnd = $to->copy()->subDay();
+            if ($this->syncPeriod->nightly($previousMonthEnd, (string) $settings['sync_enabled_at']) !== null) {
+                $replay = $previousMonthEnd;
+            }
+        }
+
         foreach ($reports as $report) {
             try {
                 $this->reportsSync->syncReport($projectId, $settings, $report, $from, $to);
+                if ($replay !== null) {
+                    $this->reportsSync->syncReport($projectId, $settings, $report, $replay, $replay, replayMonthEnd: true);
+                }
             } catch (Throwable $e) {
                 $message = SafeLogger::publicMessage($e);
                 SafeLogger::warning('Integration sync: Yandex Metrika report failed', [

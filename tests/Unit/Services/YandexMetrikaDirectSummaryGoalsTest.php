@@ -31,15 +31,15 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
                 'total_rows' => 3,
                 'data' => [
                     [
-                        'dimensions' => [['id' => '111', 'name' => 'Заявка']],
+                        'dimensions' => [['id' => '111', 'name' => 'Заявка'], ['name' => '2026-08-18']],
                         'metrics' => [10, 5],
                     ],
                     [
-                        'dimensions' => [['id' => '222', 'name' => 'Звонок']],
+                        'dimensions' => [['id' => '222', 'name' => 'Звонок'], ['name' => '2026-08-18']],
                         'metrics' => [3],
                     ],
                     [
-                        'dimensions' => [['id' => '999', 'name' => 'Чужая цель']],
+                        'dimensions' => [['id' => '999', 'name' => 'Чужая цель'], ['name' => '2026-08-18']],
                         'metrics' => [100],
                     ],
                 ],
@@ -190,8 +190,8 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
         $client->shouldReceive('getVisitsReport')->once()->andReturn([
             'total_rows' => 2,
             'data' => [
-                ['dimensions' => [['id' => '111', 'name' => 'Заявка']], 'metrics' => [7]],
-                ['dimensions' => [['id' => '111', 'name' => 'Заявка']], 'metrics' => [2]],
+                ['dimensions' => [['id' => '111', 'name' => 'Заявка'], ['name' => '2026-08-18']], 'metrics' => [7]],
+                ['dimensions' => [['id' => '222', 'name' => 'Звонок'], ['name' => '2026-08-18']], 'metrics' => [2]],
             ],
         ]);
 
@@ -199,7 +199,7 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
             'oauth_token' => 'token',
             'oauth_yandex_login' => 'login',
             'counter_id' => 123,
-            'goals' => [111],
+            'goals' => [111, 222],
             'goals_metric' => 'target_visits',
             'data_mode' => 'with_robots',
             'attribution_model' => 'lastsign',

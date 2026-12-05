@@ -49,6 +49,9 @@ class YandexMetrikaService
     private function getCompleteVisitsReport(array $params): array
     {
         $params['accuracy'] = 'full';
+        $params['sort'] = $params['dimensions'];
+        $dimensionCount = count(explode(',', $params['dimensions']));
+        $seen = [];
         $rows = [];
         $total = null;
 
@@ -67,6 +70,20 @@ class YandexMetrikaService
 
             $total = $pageTotal;
             foreach ($data as $row) {
+                $dimensions = $row['dimensions'] ?? null;
+                if (! is_array($dimensions) || count($dimensions) !== $dimensionCount) {
+                    throw new \RuntimeException('Метрика вернула строку с неполной группировкой');
+                }
+                $key = json_encode(array_map(
+                    fn (array $dimension) => isset($dimension['id'])
+                        ? ['id', (string) $dimension['id']]
+                        : ['name', $dimension['name'] ?? null],
+                    $dimensions,
+                ), JSON_THROW_ON_ERROR);
+                if (isset($seen[$key])) {
+                    throw new \RuntimeException('Метрика повторила группировку при постраничной загрузке');
+                }
+                $seen[$key] = true;
                 $rows[] = $row;
             }
         } while (count($rows) < $total);
@@ -349,7 +366,7 @@ class YandexMetrikaService
                 $params = $this->applyReportAttribution($params, $attributionModel);
                 $params = $this->applyReportTimezone($params, $timezone, $sliceFrom, $counterTimezone);
 
-                $response = $this->getClient()->getVisitsReport($params);
+                $response = $this->getCompleteVisitsReport($params);
                 foreach ($this->aggregateSearchEnginesGoalRows($response, $sliceFrom, $normalizedGoalIds) as $row) {
                     $key = $row['search_engine'].'|'.$row['month'].'|'.$row['goal_id'];
                     if (! isset($aggregated[$key])) {
@@ -453,7 +470,7 @@ class YandexMetrikaService
                 $params = $this->applyReportAttribution($params, $attributionModel);
                 $params = $this->applyReportTimezone($params, $timezone, $sliceFrom, $counterTimezone);
 
-                $response = $this->getClient()->getVisitsReport($params);
+                $response = $this->getCompleteVisitsReport($params);
                 foreach ($this->aggregateSearchEnginesVisitsRows($response, $sliceFrom) as $row) {
                     $key = $row['search_engine'].'|'.$row['month'];
                     if (! isset($aggregated[$key])) {
@@ -723,7 +740,7 @@ class YandexMetrikaService
             $params = $this->applyReportAttribution($params, $attributionModel);
             $params = $this->applyReportTimezone($params, $timezone, $dateFrom, $counterTimezone);
 
-            $response = $this->getClient()->getVisitsReport($params);
+            $response = $this->getCompleteVisitsReport($params);
             $response['data'] = $this->filterGoalDimensionRowsByIds(
                 is_array($response['data'] ?? null) ? $response['data'] : [],
                 $normalizedGoalIds

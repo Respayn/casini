@@ -45,23 +45,27 @@ class YandexMetrikaReportsSyncTest extends TestCase
                 $this->anything(),
                 $this->anything(),
                 $this->anything(),
-                $expectedTimezone,
-                $expectedTimezone,
+                null,
+                null,
             )
             ->willReturn([]);
+
+        $settings = ['goals' => [101], 'counter_time_zone' => $counterTimezone];
+        $integrations = $this->createPartialMock(IntegrationRepository::class, ['findEnabledProjectIntegration']);
+        $integrations->method('findEnabledProjectIntegration')->willReturn(new \App\Models\IntegrationProject(['settings' => $settings]));
 
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,
             $this->createStub(YandexMetrikaRepositoryInterface::class),
-            $this->createStub(IntegrationRepository::class),
+            $integrations,
             new YandexMetrikaSyncPeriod,
         );
 
         $sync->syncReport(
             7,
-            ['goals' => [101], 'counter_time_zone' => $counterTimezone],
+            $settings,
             YandexMetrikaReportsSync::GOALS_CONVERSIONS,
-            Carbon::parse('2026-09-29', 'Asia/Yekaterinburg'),
+            Carbon::parse('2026-09-01', 'Asia/Yekaterinburg'),
             Carbon::parse('2026-10-04', 'Asia/Yekaterinburg'),
         );
     }

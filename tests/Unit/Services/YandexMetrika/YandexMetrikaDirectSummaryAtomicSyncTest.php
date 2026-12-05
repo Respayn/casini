@@ -64,7 +64,7 @@ class YandexMetrikaDirectSummaryAtomicSyncTest extends TestCase
         $repository = $this->createMock(YandexMetrikaRepositoryInterface::class);
         $repository->expects($this->once())
             ->method('deleteGoalDirectSummaryInRange')
-            ->with(11, '2026-09-01', '2026-09-02');
+            ->with(11, '2026-09-01', '2026-09-30');
         $repository->expects($this->once())
             ->method('upsertGoalDirectSummary')
             ->with(11, []);
@@ -79,22 +79,30 @@ class YandexMetrikaDirectSummaryAtomicSyncTest extends TestCase
             ->once()
             ->andReturnUsing(static fn (callable $callback) => $callback());
 
+        $coverage = \Mockery::mock(\Illuminate\Database\Query\Builder::class);
+        $coverage->shouldReceive('insertOrIgnore')->once()->with(\Mockery::on(fn (array $rows) => count($rows) === 30));
+        DB::shouldReceive('table')->once()->with('yandex_metrika_goal_coverage')->andReturn($coverage);
+
+        $settings = [
+            'goals' => [101],
+            'goals_metric' => 'target_visits',
+        ];
+        $integrations = $this->createPartialMock(IntegrationRepository::class, ['findEnabledProjectIntegration']);
+        $integrations->method('findEnabledProjectIntegration')->willReturn(new \App\Models\IntegrationProject(['settings' => $settings]));
+
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,
             $repository,
-            $this->createStub(IntegrationRepository::class),
+            $integrations,
             new YandexMetrikaSyncPeriod,
         );
 
         $sync->syncReport(
             11,
-            [
-                'goals' => [101],
-                'goals_metric' => 'target_visits',
-            ],
+            $settings,
             YandexMetrikaReportsSync::GOALS_DIRECT_SUMMARY,
             Carbon::parse('2026-09-01'),
-            Carbon::parse('2026-09-02'),
+            Carbon::parse('2026-09-30'),
         );
     }
 }

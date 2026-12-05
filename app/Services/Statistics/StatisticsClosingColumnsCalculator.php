@@ -44,6 +44,7 @@ class StatisticsClosingColumnsCalculator
         ?Carbon $today = null,
         bool $treatMissingPlanAsUnmet = false,
         ?array $seoMonthlyFacts = null,
+        bool $requireCompleteLeadMonth = false,
     ): array {
         $today ??= Carbon::now()->startOfDay();
         $parameterCodes = $this->projectPlanService->getParameterCodes($project->project_type, $project->kpi);
@@ -64,6 +65,7 @@ class StatisticsClosingColumnsCalculator
             $conversionsByDay,
             $treatMissingPlanAsUnmet,
             $seoMonthlyFacts,
+            $requireCompleteLeadMonth,
         );
 
         $prediction = $this->buildPrediction(
@@ -115,6 +117,7 @@ class StatisticsClosingColumnsCalculator
         array $conversionsByDay = [],
         bool $treatMissingPlanAsUnmet = false,
         ?array $seoMonthlyFacts = null,
+        bool $requireCompleteLeadMonth = false,
     ): array {
         $lastDayKey = $month->copy()->endOfMonth()->toDateString();
         $monthStart = $month->copy()->startOfMonth()->startOfDay();
@@ -129,6 +132,9 @@ class StatisticsClosingColumnsCalculator
             $visitsSum = $seoMonthlyFacts['visits'] ?? null;
             $conversionsSum = $seoMonthlyFacts['conversions'] ?? null;
         }
+
+        $leadMonthComplete = ! $requireCompleteLeadMonth
+            || $this->countDaysWithData($leadsByDay, $monthStart, $monthEnd) === $month->daysInMonth;
 
         $slots = [];
         foreach ($parameterCodes as $index => $code) {
@@ -147,7 +153,7 @@ class StatisticsClosingColumnsCalculator
                 $hasLastDay = isset($seoMonthlyFacts[$code]);
             }
 
-            if (! $hasLastDay) {
+            if (! $hasLastDay || (! $leadMonthComplete && in_array($code, ['leads', 'cpl'], true))) {
                 $slots[] = [
                     'value' => null,
                     'format' => null,

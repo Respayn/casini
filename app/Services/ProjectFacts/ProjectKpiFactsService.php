@@ -4,16 +4,20 @@ namespace App\Services\ProjectFacts;
 
 use App\Clients\Callibri\Filters\UtmFilter;
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
+use App\Enums\IntegrationSyncItemStatus;
 use App\Enums\MetrikaStatsGrain;
 use App\Factories\CallibriFilterFactory;
+use App\Models\CallibriDailyLeadCount;
 use App\Models\CallibriLead;
 use App\Repositories\CallibriLeadRepository;
 use App\Repositories\YandexSearchApiDailyTopPercentRepository;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
+use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use App\Support\YandexMetrikaTimezone;
 use DateTimeImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Src\Domain\ValueObjects\DateTimeRange;
 use Src\Domain\YandexDirect\YandexDirectRepositoryInterface;
 use Src\Domain\YandexMetrika\SearchEngineMonthlyFacts;
@@ -150,9 +154,42 @@ class ProjectKpiFactsService
             }
         }
 
+        $callibriCoverage = collect();
+        $metrikaCoverage = collect();
+        $nightlyCoverage = collect();
+        if ($closedDaysOnly && $callibriProjectIds !== []) {
+            $callibriCoverage = CallibriDailyLeadCount::query()
+                ->whereIn('project_id', $callibriProjectIds)
+                ->where('date', '>=', $from->toDateString())
+                ->where('date', '<', $callibriTo->copy()->addDay()->toDateString())
+                ->get(['project_id', 'date'])
+                ->groupBy('project_id')
+                ->map(fn (Collection $rows) => $rows->keyBy(fn (CallibriDailyLeadCount $row) => Carbon::parse($row->date)->toDateString()));
+        }
+        if ($closedDaysOnly && $metrikaProjectIds !== []) {
+            $metrikaCoverage = DB::table('yandex_metrika_goal_coverage')
+                ->whereIn('project_id', $metrikaProjectIds)
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()])
+                ->get()
+                ->groupBy(['project_id', 'report'])
+                ->map(fn (Collection $reports) => $reports->map(fn (Collection $rows) => $rows->keyBy('date')));
+            $nightlyCoverage = DB::table('integration_sync_items as item')
+                ->join('integration_sync_runs as run', 'run.id', '=', 'item.run_id')
+                ->whereIn('item.project_id', $metrikaProjectIds)
+                ->where('item.collector', 'yandex_metrika')
+                ->where('item.status', IntegrationSyncItemStatus::Done->value)
+                ->where('run.target_date', '>=', $from->toDateString())
+                ->where('run.target_date', '<', $to->copy()->addDay()->toDateString())
+                ->get(['item.project_id', 'run.target_date'])
+                ->groupBy('project_id')
+                ->map(fn (Collection $rows) => $rows->keyBy(fn (object $row) => Carbon::parse($row->target_date)->toDateString()));
+        }
+
         $result = [];
         foreach ($projectIds as $projectId) {
             $map = [];
+            $metrikaFacts = [];
+            $metrikaReport = YandexMetrikaReportsSync::GOALS_UTM;
             $callibriEnabled = $this->credentials->integrationFromMap($integrations, $projectId, 'callibri') !== null;
             $metrikaItem = $this->credentials->integrationFromMap($integrations, $projectId, 'yandex_metrika');
             $metrikaEnabled = $metrikaItem !== null;
@@ -175,22 +212,53 @@ class ProjectKpiFactsService
                 $countSource = YandexMetrikaIntegrationSettingsData::resolveGoalsCountSource($settings);
 
                 if ($countSource === YandexMetrikaIntegrationSettingsData::GOALS_COUNT_SOURCE_DIRECT_SUMMARY) {
+                    $metrikaReport = YandexMetrikaReportsSync::GOALS_DIRECT_SUMMARY;
                     foreach ($this->directSummaryGoalsByDayFromRows(
                         $settings,
                         $directSummaryByProject[$projectId] ?? [],
                     ) as $day => $conversions) {
                         if ($day <= $metrikaLastDate) {
-                            $map[$day] = ($map[$day] ?? 0) + $conversions;
+                            $metrikaFacts[$day] = ($metrikaFacts[$day] ?? 0) + $conversions;
                         }
                     }
                 } else {
                     foreach ($this->filterMetrikaUtmGoalsFromRows($settings, $utmByProject[$projectId] ?? []) as $goal) {
                         $day = $goal->getAchievedDate()->format('Y-m-d');
                         if ($day <= $metrikaLastDate) {
-                            $map[$day] = ($map[$day] ?? 0) + 1;
+                            $metrikaFacts[$day] = ($metrikaFacts[$day] ?? 0) + 1;
                         }
                     }
                 }
+            }
+
+            if ($closedDaysOnly) {
+                $callibriReady = $callibriCoverage[$projectId] ?? [];
+                $metrikaReady = $metrikaCoverage[$projectId][$metrikaReport] ?? [];
+                $nightlyReady = $nightlyCoverage[$projectId] ?? [];
+                $legacyEnabledFrom = (string) ($settings['sync_enabled_at'] ?? '');
+                $hasLegacyReport = (bool) ($settings['reports'][$metrikaReport] ?? false);
+                $combined = [];
+                for ($day = $from->copy(); $day->lte($to); $day->addDay()) {
+                    $key = $day->toDateString();
+                    if ($callibriEnabled && ($day->gt($callibriTo) || ! isset($callibriReady[$key]))) {
+                        continue;
+                    }
+                    $legacyReady = $hasLegacyReport && $legacyEnabledFrom !== ''
+                        && $key >= substr($legacyEnabledFrom, 0, 10) && isset($nightlyReady[$key]);
+                    if ($metrikaEnabled && ($key > $metrikaLastDate
+                        || ! (isset($metrikaReady[$key]) || isset($metrikaFacts[$key]) || $legacyReady))) {
+                        continue;
+                    }
+                    if ($callibriEnabled || $metrikaEnabled) {
+                        $combined[$key] = ($map[$key] ?? 0) + ($metrikaFacts[$key] ?? 0);
+                    }
+                }
+                $result[$projectId] = $combined;
+                continue;
+            }
+
+            foreach ($metrikaFacts as $day => $count) {
+                $map[$day] = ($map[$day] ?? 0) + $count;
             }
 
             if ($map === [] && ! $callibriEnabled && ! $metrikaEnabled) {

@@ -28,21 +28,22 @@ class YandexMetrikaSearchEnginesGoalsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 4,
                 'data' => [
                     [
-                        'dimensions' => [['name' => 'Yandex']],
+                        'dimensions' => [['name' => 'Yandex'], ['name' => '2026-08-18']],
                         'metrics' => [10, 5],
                     ],
                     [
-                        'dimensions' => [['name' => 'Яндекс']],
+                        'dimensions' => [['name' => 'Яндекс'], ['name' => '2026-08-18']],
                         'metrics' => [2],
                     ],
                     [
-                        'dimensions' => [['name' => 'Google']],
+                        'dimensions' => [['name' => 'Google'], ['name' => '2026-08-18']],
                         'metrics' => [3],
                     ],
                     [
-                        'dimensions' => [['name' => 'Bing']],
+                        'dimensions' => [['name' => 'Bing'], ['name' => '2026-08-18']],
                         'metrics' => [1],
                     ],
                 ],
@@ -94,6 +95,7 @@ class YandexMetrikaSearchEnginesGoalsTest extends TestCase
             }))
             ->andReturn(
                 [
+                    'total_rows' => 1,
                     'data' => [
                         [
                             'dimensions' => [['name' => 'Yandex'], ['name' => '2026-07-12']],
@@ -102,6 +104,7 @@ class YandexMetrikaSearchEnginesGoalsTest extends TestCase
                     ],
                 ],
                 [
+                    'total_rows' => 1,
                     'data' => [
                         [
                             'dimensions' => [['name' => 'Yandex'], ['name' => '2026-08-05']],
@@ -139,9 +142,10 @@ class YandexMetrikaSearchEnginesGoalsTest extends TestCase
         $client->shouldReceive('getVisitsReport')->once()
             ->with(Mockery::on(fn (array $params) => $params['metrics'] === 'ym:s:goal111reaches'))
             ->andReturn([
+                'total_rows' => 2,
                 'data' => [
-                    ['dimensions' => [['name' => 'Yandex']], 'metrics' => [7]],
-                    ['dimensions' => [['name' => 'Google']], 'metrics' => [2]],
+                    ['dimensions' => [['name' => 'Yandex'], ['name' => '2026-08-18']], 'metrics' => [7]],
+                    ['dimensions' => [['name' => 'Google'], ['name' => '2026-08-18']], 'metrics' => [2]],
                 ],
             ]);
 

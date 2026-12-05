@@ -28,15 +28,11 @@ class YandexMetrikaConversionsGoalsTest extends TestCase
                 return true;
             }))
             ->andReturn([
-                'total_rows' => 4,
+                'total_rows' => 3,
                 'data' => [
                     [
                         'dimensions' => [['id' => '111', 'name' => 'Заявка']],
-                        'metrics' => [10, 5],
-                    ],
-                    [
-                        'dimensions' => [['id' => '111', 'name' => 'Заявка']],
-                        'metrics' => [2],
+                        'metrics' => [12, 5],
                     ],
                     [
                         'dimensions' => [['id' => '222', 'name' => 'Звонок']],

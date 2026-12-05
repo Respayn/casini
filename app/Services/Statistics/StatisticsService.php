@@ -988,7 +988,10 @@ class StatisticsService
                 $topPercentFact = $this->averageTopPercentForRange($topPercentsByDay, $factFrom, $factTo);
             }
 
-            $leadsFact = $leadsIndex !== null && $bucketFrom->toDateString() <= (array_key_last($leadsByDay) ?? '')
+            $leadBucketReady = $detailLevel === StatisticsReportDetailLevel::BY_DAY
+                ? array_key_exists($bucketFrom->toDateString(), $leadsByDay)
+                : $bucketFrom->toDateString() <= (array_key_last($leadsByDay) ?? '');
+            $leadsFact = $leadsIndex !== null && $leadBucketReady
                 ? $this->sumLeadCountsForRange($leadsByDay, $from, $to)
                 : null;
             if ($projectType === ProjectType::SEO_PROMOTION) {
@@ -1482,19 +1485,25 @@ class StatisticsService
         $visitsByProject = $this->loadVisitsByProject($projects, $spendFrom, $spendTo, $seo['visits']);
 
         foreach ($projects as $project) {
+            $leadsByDay = $leadsByProject[$project->id] ?? [];
+            if ($project->kpi === Kpi::LEADS && count($leadsByDay) !== $month->daysInMonth) {
+                continue;
+            }
+
             $plan = $this->resolvePlanCell($plans, (int) $project->id, $project->project_type, $project->kpi);
             $closing = $this->closingColumnsCalculator->calculate(
                 $project,
                 $month,
                 $plan,
                 $spendingsByProject[$project->id] ?? [],
-                $leadsByProject[$project->id] ?? [],
+                $leadsByDay,
                 $topPercentsByProject[$project->id] ?? [],
                 $visitsByProject[$project->id] ?? [],
                 $seo['conversions'][$project->id] ?? [],
                 seoMonthlyFacts: $project->project_type === ProjectType::SEO_PROMOTION
                     ? ($seo['windows'][$project->id]['closing'] ?? [])
                     : null,
+                requireCompleteLeadMonth: true,
             );
             $this->bonusSnapshotService->resolve(
                 (int) $project->id,
@@ -1551,6 +1560,7 @@ class StatisticsService
             seoMonthlyFacts: $project->project_type === ProjectType::SEO_PROMOTION
                 ? ($seoFactsByWindow['closing'] ?? [])
                 : null,
+            requireCompleteLeadMonth: true,
         );
 
         $closing['bonuses'] = $this->bonusSnapshotService->resolve(
