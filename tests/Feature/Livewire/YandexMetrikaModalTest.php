@@ -421,6 +421,10 @@ class YandexMetrikaModalTest extends TestCase
                 ->assertSee('Поиск по названию или номеру цели')
                 ->assertSee('Цели не найдены');
 
+            $this->assertMatchesRegularExpression(
+                '/<input\b(?=[^>]*type="text")(?=[^>]*x-model="goalSearchQuery")[^>]*>/',
+                $component->html(),
+            );
             $this->assertStringContainsString('class="checkbox-input"', $component->html());
             $this->assertStringContainsString('x-on:change="setGoalSelected(goal.id, $event.target.checked)"', $component->html());
             $this->assertStringNotContainsString('x-on:click.prevent="toggleGoal(goal.id)"', $component->html());

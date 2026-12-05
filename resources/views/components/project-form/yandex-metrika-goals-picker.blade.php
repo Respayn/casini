@@ -12,7 +12,6 @@
 
     <div class="flex flex-col gap-2" x-show="!goalsLoading && !goalsError && goalOptions.length > 0" x-cloak>
         <x-form.input-text
-            type="search"
             icon="icons.search"
             placeholder="Поиск по названию или номеру цели"
             aria-label="Поиск по названию или номеру цели"
