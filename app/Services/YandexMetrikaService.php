@@ -6,6 +6,7 @@ use App\Contracts\YandexMetrikaClientInterface;
 use App\Data\IntegrationSettings\YandexMetrikaIntegrationSettingsData;
 use App\Data\YandexMetrika\GoalDTO;
 use App\Data\YandexMetrika\VisitReportDTO;
+use App\Enums\AttributionModel;
 use App\Enums\YandexMetrikaSearchEngine;
 use App\Factories\YandexMetrikaClientFactory;
 use App\Repositories\AgencyRepository;
@@ -37,6 +38,57 @@ class YandexMetrikaService
     public function setupClient(string $token, string $clientLogin, ?int $counterId = null): void
     {
         $this->client = $this->clientFactory->create($token, $clientLogin, $counterId);
+    }
+
+    /**
+     * Загружает полную выборку перед заменой ранее сохранённых строк.
+     *
+     * @param  array<string, mixed>  $params
+     * @return array{data: array}
+     */
+    private function getCompleteVisitsReport(array $params): array
+    {
+        $params['accuracy'] = 'full';
+        $params['sort'] = $params['dimensions'];
+        $dimensionCount = count(explode(',', $params['dimensions']));
+        $seen = [];
+        $rows = [];
+        $total = null;
+
+        do {
+            $params['offset'] = count($rows) + 1;
+            $page = $this->getClient()->getVisitsReport($params);
+            $data = $page['data'] ?? null;
+            $pageTotal = $page['total_rows'] ?? null;
+
+            if (! is_array($data) || ! is_int($pageTotal) || ! empty($page['sampled'])
+                || ! empty($page['total_rows_rounded']) || ($total !== null && $pageTotal !== $total)
+                || count($rows) + count($data) > $pageTotal
+                || ($data === [] && count($rows) < $pageTotal)) {
+                throw new \RuntimeException('Метрика вернула неполный отчёт');
+            }
+
+            $total = $pageTotal;
+            foreach ($data as $row) {
+                $dimensions = $row['dimensions'] ?? null;
+                if (! is_array($dimensions) || count($dimensions) !== $dimensionCount) {
+                    throw new \RuntimeException('Метрика вернула строку с неполной группировкой');
+                }
+                $key = json_encode(array_map(
+                    fn (array $dimension) => isset($dimension['id'])
+                        ? ['id', (string) $dimension['id']]
+                        : ['name', $dimension['name'] ?? null],
+                    $dimensions,
+                ), JSON_THROW_ON_ERROR);
+                if (isset($seen[$key])) {
+                    throw new \RuntimeException('Метрика повторила группировку при постраничной загрузке');
+                }
+                $seen[$key] = true;
+                $rows[] = $row;
+            }
+        } while (count($rows) < $total);
+
+        return ['data' => $rows];
     }
 
     private function getClient(): YandexMetrikaClientInterface
@@ -261,8 +313,6 @@ class YandexMetrikaService
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
-            null,
-            filled($settings['counter_time_zone'] ?? null) ? (string) $settings['counter_time_zone'] : null
         );
 
         return array_sum(array_column($rows, 'value'));
@@ -316,7 +366,7 @@ class YandexMetrikaService
                 $params = $this->applyReportAttribution($params, $attributionModel);
                 $params = $this->applyReportTimezone($params, $timezone, $sliceFrom, $counterTimezone);
 
-                $response = $this->getClient()->getVisitsReport($params);
+                $response = $this->getCompleteVisitsReport($params);
                 foreach ($this->aggregateSearchEnginesGoalRows($response, $sliceFrom, $normalizedGoalIds) as $row) {
                     $key = $row['search_engine'].'|'.$row['month'].'|'.$row['goal_id'];
                     if (! isset($aggregated[$key])) {
@@ -359,10 +409,8 @@ class YandexMetrikaService
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
-            null,
-            filled($settings['counter_time_zone'] ?? null) ? (string) $settings['counter_time_zone'] : null,
-            $searchEnginesAll,
-            $searchEngineIds
+            searchEnginesAll: $searchEnginesAll,
+            searchEngineIds: $searchEngineIds,
         );
 
         return array_sum(array_column($rows, 'value'));
@@ -422,7 +470,7 @@ class YandexMetrikaService
                 $params = $this->applyReportAttribution($params, $attributionModel);
                 $params = $this->applyReportTimezone($params, $timezone, $sliceFrom, $counterTimezone);
 
-                $response = $this->getClient()->getVisitsReport($params);
+                $response = $this->getCompleteVisitsReport($params);
                 foreach ($this->aggregateSearchEnginesVisitsRows($response, $sliceFrom) as $row) {
                     $key = $row['search_engine'].'|'.$row['month'];
                     if (! isset($aggregated[$key])) {
@@ -461,9 +509,7 @@ class YandexMetrikaService
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
-            null,
-            filled($settings['counter_time_zone'] ?? null) ? (string) $settings['counter_time_zone'] : null,
-            (string) ($settings['search_queries_minus'] ?? '')
+            searchQueriesMinus: (string) ($settings['search_queries_minus'] ?? ''),
         );
 
         return array_sum(array_column($rows, 'value'));
@@ -517,7 +563,7 @@ class YandexMetrikaService
             $params = $this->applyReportAttribution($params, $attributionModel);
             $params = $this->applyReportTimezone($params, $timezone, $dateFrom, $counterTimezone);
 
-            $response = $this->getClient()->getVisitsReport($params);
+            $response = $this->getCompleteVisitsReport($params);
 
             return $this->aggregateSearchQueriesVisitsRows(
                 $response,
@@ -551,8 +597,6 @@ class YandexMetrikaService
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
-            null,
-            filled($settings['counter_time_zone'] ?? null) ? (string) $settings['counter_time_zone'] : null
         );
 
         return array_sum(array_column($rows, 'value'));
@@ -601,7 +645,7 @@ class YandexMetrikaService
             $params = $this->applyReportAttribution($params, $attributionModel);
             $params = $this->applyReportTimezone($params, $timezone, $dateFrom, $counterTimezone);
 
-            $response = $this->getClient()->getVisitsReport($params);
+            $response = $this->getCompleteVisitsReport($params);
 
             return $this->aggregateGeoVisitsRows(
                 $response,
@@ -637,8 +681,6 @@ class YandexMetrikaService
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
-            null,
-            filled($settings['counter_time_zone'] ?? null) ? (string) $settings['counter_time_zone'] : null
         );
 
         return array_sum(array_column($rows, 'value'));
@@ -698,7 +740,7 @@ class YandexMetrikaService
             $params = $this->applyReportAttribution($params, $attributionModel);
             $params = $this->applyReportTimezone($params, $timezone, $dateFrom, $counterTimezone);
 
-            $response = $this->getClient()->getVisitsReport($params);
+            $response = $this->getCompleteVisitsReport($params);
             $response['data'] = $this->filterGoalDimensionRowsByIds(
                 is_array($response['data'] ?? null) ? $response['data'] : [],
                 $normalizedGoalIds
@@ -854,10 +896,7 @@ class YandexMetrikaService
      */
     private function applyReportAttribution(array $params, string $attributionModel): array
     {
-        $attribution = trim($attributionModel);
-        if ($attribution !== '') {
-            $params['attribution'] = $attribution;
-        }
+        $params['attribution'] = AttributionModel::normalize($attributionModel)->value;
 
         return $params;
     }
@@ -1156,8 +1195,6 @@ class YandexMetrikaService
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
-            null,
-            filled($settings['counter_time_zone'] ?? null) ? (string) $settings['counter_time_zone'] : null
         );
 
         return array_sum(array_column($rows, 'value'));
@@ -1208,7 +1245,7 @@ class YandexMetrikaService
             $params = $this->applyReportAttribution($params, $attributionModel);
             $params = $this->applyReportTimezone($params, $timezone, $dateFrom, $counterTimezone);
 
-            $response = $this->getClient()->getVisitsReport($params);
+            $response = $this->getCompleteVisitsReport($params);
             $response['data'] = $this->filterGoalDimensionRowsByIds(
                 is_array($response['data'] ?? null) ? $response['data'] : [],
                 $normalizedGoalIds
@@ -1283,8 +1320,6 @@ class YandexMetrikaService
             is_array($settings['filters'] ?? null) ? $settings['filters'] : null,
             (string) ($settings['data_mode'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
             (string) ($settings['attribution_model'] ?? YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
-            null,
-            filled($settings['counter_time_zone'] ?? null) ? (string) $settings['counter_time_zone'] : null
         );
 
         return array_sum(array_column($rows, 'value'));
@@ -1343,7 +1378,7 @@ class YandexMetrikaService
                 ? $existingFilters.' AND '.$directFilter
                 : $directFilter;
 
-            $response = $this->getClient()->getVisitsReport($params);
+            $response = $this->getCompleteVisitsReport($params);
             $response['data'] = $this->filterGoalDimensionRowsByIds(
                 is_array($response['data'] ?? null) ? $response['data'] : [],
                 $normalizedGoalIds
@@ -1465,7 +1500,7 @@ class YandexMetrikaService
                     ? $existingFilters.' AND '.$directFilter
                     : $directFilter;
 
-                $response = $this->getClient()->getVisitsReport($params);
+                $response = $this->getCompleteVisitsReport($params);
 
                 // В разрезе ym:s:goal API может вернуть чужие цели с ненулевыми значениями
                 // выбранной метрики — оставляем только запрошенные goal id.

@@ -126,10 +126,11 @@ class IntegrationRepository extends EloquentRepository implements IntegrationRep
         return $this->enabledProjectIntegrationsQuery($code)->get();
     }
 
-    public function findEnabledProjectIntegration(int $projectId, string $code): ?IntegrationProject
+    public function findEnabledProjectIntegration(int $projectId, string $code, bool $forUpdate = false): ?IntegrationProject
     {
         return $this->enabledProjectIntegrationsQuery($code)
             ->where('project_id', $projectId)
+            ->when($forUpdate, fn (Builder $query) => $query->lockForUpdate())
             ->first();
     }
 
@@ -184,7 +185,7 @@ class IntegrationRepository extends EloquentRepository implements IntegrationRep
     /**
      * @return array<string, mixed>
      */
-    private function normalizeSettings(mixed $settings): array
+    public function normalizeSettings(mixed $settings): array
     {
         if (is_array($settings)) {
             return $settings;

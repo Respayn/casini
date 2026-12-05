@@ -116,8 +116,7 @@
         'counter_id' => (string) $getSetting('counter_id', ''),
         'counter_domain' => (string) $getSetting('counter_domain', ''),
         'counter_time_zone' => (string) $getSetting('counter_time_zone', ''),
-        'attribution_model' => (string) ($getSetting('attribution_model', YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL)
-            ?: YandexMetrikaIntegrationSettingsData::DEFAULT_ATTRIBUTION_MODEL),
+        'attribution_model' => AttributionModel::normalize($getSetting('attribution_model'))->value,
         'data_mode' => (string) ($getSetting('data_mode', YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE)
             ?: YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE),
         'filters' => [
@@ -167,6 +166,10 @@
         countersLoading: false,
         countersError: null,
         goalOptions: [],
+        goalSearchQuery: '',
+        goalCounterId: null,
+        goalRequestId: 0,
+        savedGoalIds: [],
         goalsLoading: false,
         goalsError: null,
         searchEngineOptions: [],
@@ -301,6 +304,8 @@
         },
 
         init() {
+            this.goalCounterId = String(this.settings.counter_id);
+            this.savedGoalIds = [...this.settings.goals];
             this.applyReportsPackage();
 
             if (this.$wire && typeof this.$wire.$watch === 'function') {
@@ -368,6 +373,7 @@
         },
 
         destroy() {
+            this.goalRequestId++;
             this.stopOAuthWatchdog();
 
             if (this.onOAuthAppliedHandler) {
@@ -469,7 +475,7 @@
             const hasCounter = this.settings.counter_id !== ''
                 && this.counterOptions.some(o => String(o.value) === String(this.settings.counter_id));
 
-            if (!hasCounter) {
+            if (!hasCounter || this.goalCounterId !== String(this.settings.counter_id)) {
                 return false;
             }
 
@@ -648,22 +654,25 @@
         },
 
 
-        isGoalSelected(id) {
-            return (this.settings.goals || []).some(goalId => Number(goalId) === Number(id));
+        get filteredGoalOptions() {
+            const query = this.goalSearchQuery.trim().toLocaleLowerCase('ru-RU');
+            return this.goalOptions.filter(goal =>
+                goal.name.toLocaleLowerCase('ru-RU').includes(query) || ('№' + goal.id).includes(query)
+            );
         },
 
-        toggleGoal(id) {
-            const value = Number(id);
-            if (!Array.isArray(this.settings.goals)) {
-                this.settings.goals = [];
+        isGoalSelected(id) {
+            return this.settings.goals.includes(Number(id));
+        },
+
+        setGoalSelected(id, checked) {
+            if (!this.canEdit) {
+                return;
             }
 
-            const index = this.settings.goals.findIndex(goalId => Number(goalId) === value);
-            if (index === -1) {
-                this.settings.goals.push(value);
-            } else {
-                this.settings.goals.splice(index, 1);
-            }
+            const value = Number(id);
+            const remaining = this.settings.goals.filter(goalId => goalId !== value);
+            this.settings.goals = checked ? [...remaining, value] : remaining;
         },
 
         isAllSearchEnginesSelected() {
@@ -1120,9 +1129,7 @@
                         const selected = this.counterOptions.find(
                             o => String(o.value) === String(this.settings.counter_id)
                         );
-                        if (selected?.time_zone_name) {
-                            this.settings.counter_time_zone = selected.time_zone_name;
-                        }
+                        this.settings.counter_time_zone = selected?.time_zone_name || '';
                     }
                 }
             } catch (e) {
@@ -1136,37 +1143,67 @@
         },
 
         async loadGoals() {
-            if (!this.settings.oauth_token || !this.settings.counter_id) {
+            const counterId = String(this.settings.counter_id);
+            const token = this.settings.oauth_token;
+            const requestId = ++this.goalRequestId;
+            const isCurrent = () => requestId === this.goalRequestId
+                && counterId === String(this.settings.counter_id)
+                && token === this.settings.oauth_token;
+
+            if (this.goalCounterId !== counterId) {
+                this.goalSearchQuery = '';
+                this.goalOptions = [];
+
+                // Во время OAuth номер временно пустой. Сбрасываем выбор только при смене счётчика.
+                if (counterId) {
+                    this.goalCounterId = counterId;
+                    this.savedGoalIds = [];
+                    this.settings.goals = [];
+                }
+            }
+
+            this.goalsError = null;
+            this.goalsLoading = Boolean(token && counterId);
+
+            if (!this.goalsLoading) {
                 this.goalOptions = [];
                 return;
             }
 
-            this.goalsLoading = true;
-            this.goalsError = null;
-
             try {
                 const result = await $wire.loadYandexMetrikaGoals(
-                    this.settings.oauth_token,
-                    Number(this.settings.counter_id),
+                    token,
+                    Number(counterId),
                     this.settings.oauth_yandex_login || ''
                 );
+
+                if (!isCurrent()) {
+                    return;
+                }
 
                 if (result.error) {
                     this.goalsError = result.error;
                     this.goalOptions = [];
                 } else {
-                    this.goalOptions = result.goals ?? [];
-                    const validIds = this.goalOptions.map(goal => Number(goal.id));
-                    this.settings.goals = (this.settings.goals || [])
-                        .map(Number)
-                        .filter(id => validIds.includes(id));
+                    const goalsById = new Map((result.goals ?? []).map(goal => [Number(goal.id), goal]));
+                    const goals = [...goalsById.values()];
+                    const savedIds = new Set(this.savedGoalIds);
+                    this.goalOptions = [
+                        ...goals.filter(goal => savedIds.has(Number(goal.id))),
+                        ...goals.filter(goal => !savedIds.has(Number(goal.id))),
+                    ];
+                    this.settings.goals = this.settings.goals.filter(id => goalsById.has(id));
                 }
-            } catch (e) {
-                this.goalsError = 'Не удалось загрузить цели Яндекс Метрики';
-                this.goalOptions = [];
+            } catch {
+                if (isCurrent()) {
+                    this.goalsError = 'Не удалось загрузить цели Яндекс Метрики';
+                    this.goalOptions = [];
+                }
+            } finally {
+                if (isCurrent()) {
+                    this.goalsLoading = false;
+                }
             }
-
-            this.goalsLoading = false;
         },
 
         toggleTestPanel() {
@@ -1562,15 +1599,6 @@
             Чтобы выбрать цели и настроить отчёты Яндекс Метрики, сначала укажите «Тип клиенто-проекта» («Контекстная реклама» или «SEO-продвижение») в карточке проекта.
         </div>
 
-        <div class="border-primary mb-4 break-words rounded-lg border bg-blue-50 p-4 text-sm text-primary-text">
-            Чтобы цифры в Касини совпадали с интерфейсом Яндекс Метрики, проверьте, чтобы в
-            <a
-                class="text-primary underline"
-                href="{{ route('system-settings.agency.default') }}"
-            >настройках агентства</a>
-            поле «Основной часовой пояс агентства» совпадало с часовым поясом счётчика в Яндекс Метрике.
-        </div>
-
         @unless ($platformConfigured)
             <p class="text-warning-red mb-4 text-sm">
                 Интеграция Яндекс Метрики не настроена на сервере. Обратитесь к администратору.
@@ -1722,6 +1750,23 @@
                         </template>
                     </div>
                 </div>
+            </div>
+        </x-form.form-field>
+
+        <x-form.form-field>
+            <x-form.form-label
+                for="metrika-counter-time-zone"
+                tooltip="Часовой пояс берётся из настроек счётчика в Яндекс Метрике. По нему Касини определяет, к какому дню относятся визиты и достижения целей."
+            >
+                Часовой пояс счётчика
+            </x-form.form-label>
+            <div class="w-[305px]">
+                <x-form.input-text
+                    id="metrika-counter-time-zone"
+                    disabled
+                    x-bind:value="settings.counter_time_zone"
+                    x-bind:placeholder="settings.counter_id ? 'Не указан в Яндекс Метрике' : 'Выберите счётчик'"
+                />
             </div>
         </x-form.form-field>
 
@@ -1900,38 +1945,7 @@
             </x-form.form-field>
 
             <div class="border-primary/30 bg-primary/[0.02] flex flex-col gap-5 rounded-lg border p-5">
-                <div class="flex flex-col gap-2">
-                    <x-form.form-label required>
-                        Выберите цели, по которым хотите получать статистику
-                    </x-form.form-label>
-                    <div>
-                        <p class="text-secondary-text text-sm" x-show="goalsLoading" x-cloak>Загрузка целей…</p>
-                        <p class="text-warning-red text-sm" x-show="goalsError" x-text="goalsError" x-cloak></p>
-                        <p
-                            class="text-secondary-text text-sm"
-                            x-show="!goalsLoading && !goalsError && goalOptions.length === 0"
-                            x-cloak
-                        >У счётчика нет целей</p>
-                        <div
-                            class="pretty-scroll border-input-border max-h-[196px] overflow-y-auto rounded-[5px] border px-3 py-2"
-                            x-show="!goalsLoading && !goalsError && goalOptions.length > 0"
-                            x-cloak
-                        >
-                            <template x-for="goal in goalOptions" :key="goal.id">
-                                <label
-                                    class="flex cursor-pointer items-center gap-2 py-2 text-sm"
-                                    x-on:click.prevent="toggleGoal(goal.id)"
-                                >
-                                    <x-form.checkbox x-bind:checked="isGoalSelected(goal.id)" />
-                                    <span class="min-w-0">
-                                        <span x-text="goal.name"></span>
-                                        <span class="text-secondary-text" x-text="' (№' + goal.id + ')'"></span>
-                                    </span>
-                                </label>
-                            </template>
-                        </div>
-                    </div>
-                </div>
+                <x-project-form.yandex-metrika-goals-picker />
 
                 <x-form.form-field>
                     <x-form.form-label class="self-baseline">
@@ -2044,27 +2058,7 @@
             <div class="border-primary/30 bg-primary/[0.02] flex flex-col gap-5 rounded-lg border p-5">
                 <p class="text-sm text-primary-text">Достижение целей из отчета Поисковые системы</p>
 
-                <div class="flex flex-col gap-2">
-                    <x-form.form-label required>
-                        Выберите цели, по которым хотите получать статистику
-                    </x-form.form-label>
-                    <div>
-                        <p class="text-secondary-text text-sm" x-show="goalsLoading" x-cloak>Загрузка целей…</p>
-                        <p class="text-warning-red text-sm" x-show="goalsError" x-text="goalsError" x-cloak></p>
-                        <p class="text-secondary-text text-sm" x-show="!goalsLoading && !goalsError && goalOptions.length === 0" x-cloak>У счётчика нет целей</p>
-                        <div class="pretty-scroll border-input-border max-h-[196px] overflow-y-auto rounded-[5px] border px-3 py-2" x-show="!goalsLoading && !goalsError && goalOptions.length > 0" x-cloak>
-                            <template x-for="goal in goalOptions" :key="'seo-' + goal.id">
-                                <label class="flex cursor-pointer items-center gap-2 py-2 text-sm" x-on:click.prevent="toggleGoal(goal.id)">
-                                    <x-form.checkbox x-bind:checked="isGoalSelected(goal.id)" />
-                                    <span class="min-w-0">
-                                        <span x-text="goal.name"></span>
-                                        <span class="text-secondary-text" x-text="' (№' + goal.id + ')'"></span>
-                                    </span>
-                                </label>
-                            </template>
-                        </div>
-                    </div>
-                </div>
+                <x-project-form.yandex-metrika-goals-picker />
 
                 <x-form.form-field>
                     <div class="flex cursor-pointer items-center gap-3 self-start text-primary" x-on:click="toggleTestPanel()" x-bind:aria-expanded="testPanelOpen">

@@ -2,13 +2,15 @@
 
 namespace Tests\Feature;
 
+use App\Models\Integration;
+use App\Models\IntegrationProject;
 use App\Models\Project;
 use App\Models\YandexMetrikaVisitsGeo;
-use App\Repositories\AgencyRepository;
 use App\Repositories\IntegrationRepository;
 use App\Services\IntegrationSync\YandexMetrikaSyncPeriod;
 use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use App\Services\YandexMetrikaService;
+use Database\Seeders\IntegrationSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Carbon;
 use PHPUnit\Framework\Attributes\Test;
@@ -23,6 +25,10 @@ class YandexMetrikaGeoVisitsSyncTest extends TestCase
     public function test_sync_report_writes_visits_rows_for_geo(): void
     {
         $project = Project::factory()->create();
+        $repository = app(EloquentYandexMetrikaRepository::class);
+        $repository->upsertVisitsGeo($project->id, 'Казань', '2026-08-01', 'visits', 7);
+        $repository->upsertVisitsGeo($project->id, 'Казань', '2026-08-01', 'users', 3);
+        $repository->upsertVisitsGeo($project->id, 'Казань', '2026-07-01', 'visits', 9);
         $metrikaService = $this->createMock(YandexMetrikaService::class);
         $metrikaService->expects($this->once())->method('setupClientFromSettings');
         $metrikaService->expects($this->once())
@@ -37,26 +43,33 @@ class YandexMetrikaGeoVisitsSyncTest extends TestCase
                 ],
             ]);
 
+        $this->seed(IntegrationSeeder::class);
+        $settings = [
+            'oauth_token' => 'token',
+            'oauth_yandex_login' => 'login',
+            'counter_id' => 12345678,
+            'visits_metric' => 'visits',
+            'reports' => ['visits_geo' => true],
+        ];
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => Integration::query()->where('code', 'yandex_metrika')->firstOrFail()->id,
+            'is_enabled' => true,
+            'settings' => $settings,
+        ]);
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,
             app(EloquentYandexMetrikaRepository::class),
-            $this->createStub(IntegrationRepository::class),
-            app(AgencyRepository::class),
+            app(IntegrationRepository::class),
             new YandexMetrikaSyncPeriod,
         );
 
         $sync->syncReport(
             $project->id,
-            [
-                'oauth_token' => 'token',
-                'oauth_yandex_login' => 'login',
-                'counter_id' => 12345678,
-                'visits_metric' => 'visits',
-                'reports' => ['visits_geo' => true],
-            ],
+            $settings,
             YandexMetrikaReportsSync::VISITS_GEO,
             Carbon::parse('2026-08-01'),
-            Carbon::parse('2026-08-18'),
+            Carbon::parse('2026-08-31'),
         );
 
         $row = YandexMetrikaVisitsGeo::query()
@@ -68,6 +81,14 @@ class YandexMetrikaGeoVisitsSyncTest extends TestCase
         $this->assertSame(42, $row->visits);
         $this->assertSame(0, $row->visitors);
         $this->assertSame(0, $row->goal_reaches);
+        $this->assertDatabaseHas('yandex_metrika_visits_geo', [
+            'project_id' => $project->id, 'city' => 'Казань', 'month' => '2026-08-01',
+            'visits' => 0, 'visitors' => 3,
+        ]);
+        $this->assertDatabaseHas('yandex_metrika_visits_geo', [
+            'project_id' => $project->id, 'city' => 'Казань', 'month' => '2026-07-01',
+            'visits' => 9,
+        ]);
     }
 
     #[Test]
@@ -77,7 +98,6 @@ class YandexMetrikaGeoVisitsSyncTest extends TestCase
             $this->createStub(YandexMetrikaService::class),
             $this->createStub(EloquentYandexMetrikaRepository::class),
             $this->createStub(IntegrationRepository::class),
-            $this->createStub(AgencyRepository::class),
             new YandexMetrikaSyncPeriod,
         );
 

@@ -18,6 +18,7 @@ use Database\Seeders\IntegrationSeeder;
 use DateTimeImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\Test;
 use Src\Domain\Reports\ReportPeriodBuckets;
 use Src\Domain\ValueObjects\DateTimeRange;
@@ -73,12 +74,16 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
         $project = Project::factory()->create();
         $client = $this->createMock(YandexMetrikaClientInterface::class);
         $client->expects($this->exactly(3))->method('getVisitsReport')
-            ->with($this->callback(fn (array $params): bool => $params['metrics'] === 'ym:s:goal111reaches,ym:s:goal222reaches'))
-            ->willReturn(['data' => [[
+            ->with($this->callback(fn (array $params): bool => $params['metrics'] === 'ym:s:goal111reaches,ym:s:goal222reaches'
+                && ! array_key_exists('timezone', $params)))
+            ->willReturn(['total_rows' => 2, 'data' => [[
                 'dimensions' => [['id' => 'yandex', 'name' => 'Yandex'], ['name' => '2026-08-01']],
                 'metrics' => [8, 0],
+            ], [
+                'dimensions' => [['id' => 'yandex', 'name' => 'Yandex'], ['name' => '2026-09-01']],
+                'metrics' => [9, 2],
             ]]]);
-        $client->expects($this->exactly(3))->method('getGoals')
+        $client->expects($this->exactly(2))->method('getGoals')
             ->willReturn(['goals' => [
                 ['id' => 111, 'name' => 'Заявка'],
                 ['id' => 222, 'name' => 'Звонок'],
@@ -87,30 +92,42 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
         $factory->method('create')->willReturn($client);
         $metrikaService = new YandexMetrikaService($factory, new YandexMetrikaFiltersBuilder, app(AgencyRepository::class));
 
+        $settings = [
+            'oauth_token' => 'token',
+            'oauth_yandex_login' => 'login',
+            'counter_id' => 12345678,
+            'counter_time_zone' => 'Europe/Moscow',
+            'goals' => [111, 222],
+            'goals_metric' => 'target_visits',
+            'reports' => ['goals_search_engines' => true],
+        ];
+        IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => Integration::query()->where('code', 'yandex_metrika')->firstOrFail()->id,
+            'is_enabled' => true,
+            'settings' => $settings,
+        ]);
         $sync = new YandexMetrikaReportsSync(
             $metrikaService,
             app(EloquentYandexMetrikaRepository::class),
-            $this->createStub(IntegrationRepository::class),
-            app(AgencyRepository::class),
+            app(IntegrationRepository::class),
             new YandexMetrikaSyncPeriod,
         );
 
         $collect = fn (string $until) => $sync->syncReport(
             $project->id,
-            [
-                'oauth_token' => 'token',
-                'oauth_yandex_login' => 'login',
-                'counter_id' => 12345678,
-                'goals' => [111, 222],
-                'goals_metric' => 'target_visits',
-                'reports' => ['goals_search_engines' => true],
-            ],
+            $settings,
             YandexMetrikaReportsSync::GOALS_SEARCH_ENGINES,
             Carbon::parse('2026-08-01'),
             Carbon::parse($until),
         );
 
         $collect('2026-08-31');
+
+        $this->assertDatabaseMissing('yandex_metrika_search_engines_stats', [
+            'project_id' => $project->id,
+            'month' => '2026-09-01',
+        ]);
 
         $this->assertSame(8, YandexMetrikaSearchEnginesStats::query()
             ->where('project_id', $project->id)
@@ -147,7 +164,7 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
         $this->assertCount(4, $repository->getSearchEngineGoals($project->id, $month));
 
         $collect('2026-08-18');
-        $this->assertSame([], $repository->getSearchEngineGoals($project->id, $month));
+        $this->assertCount(4, $repository->getSearchEngineGoals($project->id, $month));
         $this->assertSame(8, YandexMetrikaSearchEngineGoal::query()
             ->where('project_id', $project->id)->where('search_engine', 'yandex')->where('goal_id', 111)->value('conversions'));
 
@@ -156,8 +173,41 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
     }
 
     #[Test]
+    public function test_confirmed_timezone_updates_only_the_selected_counter(): void
+    {
+        $project = Project::factory()->create();
+        $integration = Integration::query()->where('code', 'yandex_metrika')->firstOrFail();
+        $row = IntegrationProject::query()->create([
+            'project_id' => $project->id,
+            'integration_id' => $integration->id,
+            'is_enabled' => true,
+            'settings' => ['oauth_token' => 'token', 'counter_id' => 1122, 'counter_time_zone' => 'Asia/Yekaterinburg', 'goals' => [111]],
+        ]);
+        Http::fake(['https://api-metrika.yandex.net/management/v1/counter/1122' => Http::response([
+            'counter' => ['time_zone_name' => 'Europe/Moscow'],
+        ])]);
+        $sync = app(YandexMetrikaReportsSync::class);
+        $oldSettings = $row->settings;
+        $this->assertSame('Europe/Moscow', $sync->confirmCounterTimezone($project->id, $oldSettings)['counter_time_zone']);
+        $this->assertSame([111], $row->refresh()->settings['goals']);
+
+        $row->update(['settings' => array_replace($row->settings, ['counter_id' => 3344, 'counter_time_zone' => 'UTC'])]);
+        try {
+            $sync->confirmCounterTimezone($project->id, $oldSettings);
+            $this->fail('Ожидалась ошибка после смены счётчика');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('изменились', $exception->getMessage());
+        }
+
+        $this->assertSame('UTC', $row->refresh()->settings['counter_time_zone']);
+    }
+
+    #[Test]
     public function test_command_writes_conversions_for_enabled_report(): void
     {
+        Http::fake([
+            'https://api-metrika.yandex.net/management/v1/counter/*' => Http::response(['counter' => ['time_zone_name' => 'Europe/Moscow']]),
+        ]);
         $project = Project::factory()->create();
         $integration = Integration::query()->where('code', 'yandex_metrika')->firstOrFail();
 
@@ -189,7 +239,7 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
             ]);
         });
 
-        $this->travelTo(Carbon::parse('2026-08-31'), function (): void {
+        $this->travelTo(Carbon::parse('2026-09-01 12:00:00'), function (): void {
             $this->artisan('metrika:sync', ['report' => 'goals_search_engines'])->assertSuccessful();
         });
 
@@ -226,6 +276,9 @@ class YandexMetrikaSearchEnginesGoalsSyncTest extends TestCase
 
     public function test_closed_month_command_confirms_every_selected_goal_including_zero(): void
     {
+        Http::fake([
+            'https://api-metrika.yandex.net/management/v1/counter/*' => Http::response(['counter' => ['time_zone_name' => 'Europe/Moscow']]),
+        ]);
         $project = Project::factory()->create();
         $integration = Integration::query()->where('code', 'yandex_metrika')->firstOrFail();
         IntegrationProject::query()->create([

@@ -3,7 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Report;
-use App\Repositories\AgencyRepository;
+use App\Support\YandexMetrikaTimezone;
 use App\Services\IntegrationSync\IntegrationProjectCredentials;
 use App\Services\YandexMetrika\YandexMetrikaReportsSync;
 use Illuminate\Console\Command;
@@ -22,7 +22,6 @@ class ListYandexMetrikaGoalHistoryCommand extends Command
         TemplateTagReaderInterface $reader,
         IntegrationProjectCredentials $credentials,
         YandexMetrikaReportsSync $reportsSync,
-        AgencyRepository $agencies,
     ): int {
         $templates = [];
         $projects = [];
@@ -48,9 +47,9 @@ class ListYandexMetrikaGoalHistoryCommand extends Command
             $projectId = (int) $report->project_id;
             if (! isset($projects[$projectId])) {
                 $settings = $credentials->settingsFor($projectId, 'yandex_metrika') ?? [];
-                $timezone = $agencies->getProjectTimeZone($projectId) ?: ($settings['counter_time_zone'] ?? null);
+                $timezone = YandexMetrikaTimezone::calendarTimezone($settings);
                 $projects[$projectId] = [
-                    'currentMonth' => Carbon::now($timezone ?: config('app.timezone'))->format('Y-m'),
+                    'currentMonth' => Carbon::now($timezone)->format('Y-m'),
                     'ready' => in_array(YandexMetrikaReportsSync::GOALS_SEARCH_ENGINES, $reportsSync->readyReports($settings), true),
                 ];
             }

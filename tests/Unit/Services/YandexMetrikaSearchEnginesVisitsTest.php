@@ -28,13 +28,14 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 2,
                 'data' => [
                     [
-                        'dimensions' => [['id' => 'yandex', 'name' => 'Яндекс']],
+                        'dimensions' => [['id' => 'yandex', 'name' => 'Яндекс'], ['name' => '2026-08-18']],
                         'metrics' => [12],
                     ],
                     [
-                        'dimensions' => [['id' => 'google', 'name' => 'Google']],
+                        'dimensions' => [['id' => 'google', 'name' => 'Google'], ['name' => '2026-08-18']],
                         'metrics' => [4],
                     ],
                 ],
@@ -73,6 +74,7 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
             }))
             ->andReturn(
                 [
+                    'total_rows' => 1,
                     'data' => [
                         [
                             'dimensions' => [['id' => 'yandex', 'name' => 'Яндекс'], ['name' => '2026-07-15']],
@@ -81,6 +83,7 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
                     ],
                 ],
                 [
+                    'total_rows' => 1,
                     'data' => [
                         [
                             'dimensions' => [['id' => 'yandex', 'name' => 'Яндекс'], ['name' => '2026-08-10']],
@@ -120,8 +123,9 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 1,
                 'data' => [
-                    ['dimensions' => [['id' => 'yandex', 'name' => 'Яндекс']], 'metrics' => [10]],
+                    ['dimensions' => [['id' => 'yandex', 'name' => 'Яндекс'], ['name' => '2026-08-18']], 'metrics' => [10]],
                 ],
             ]);
 
@@ -169,23 +173,34 @@ class YandexMetrikaSearchEnginesVisitsTest extends TestCase
     #[Test]
     public function test_count_for_date_sums_all_engines(): void
     {
+        config(['app.timezone' => 'Asia/Yekaterinburg']);
         $client = Mockery::mock(YandexMetrikaClientInterface::class);
-        $client->shouldReceive('getVisitsReport')->once()->andReturn([
+        $client->shouldReceive('getVisitsReport')->twice()
+            ->with(Mockery::on(fn (array $params): bool => ! array_key_exists('timezone', $params)
+                && $params['date1'] === '2026-08-18' && $params['date2'] === '2026-08-18'
+                && $params['attribution'] === 'cross_device_last_significant'))
+            ->andReturn([
+            'total_rows' => 2,
             'data' => [
-                ['dimensions' => [['id' => 'yandex', 'name' => 'Яндекс']], 'metrics' => [7]],
-                ['dimensions' => [['id' => 'google', 'name' => 'Google']], 'metrics' => [2]],
+                ['dimensions' => [['id' => 'yandex', 'name' => 'Яндекс'], ['name' => '2026-08-18']], 'metrics' => [7]],
+                ['dimensions' => [['id' => 'google', 'name' => 'Google'], ['name' => '2026-08-18']], 'metrics' => [2]],
             ],
         ]);
 
-        $count = $this->makeService($client)->countSearchEnginesVisitsForDate([
+        $service = $this->makeService($client);
+        $date = Carbon::parse('2026-08-18', 'Europe/Moscow');
+        $count = $service->countSearchEnginesVisitsForDate([
             'oauth_token' => 'token',
             'oauth_yandex_login' => 'login',
             'counter_id' => 123,
+            'counter_time_zone' => 'Europe/Moscow',
             'visits_metric' => 'visits',
             'data_mode' => 'with_robots',
             'attribution_model' => 'lastsign',
             'search_engines_all' => true,
-        ], Carbon::parse('2026-08-18'));
+        ], $date);
+        $rows = $service->fetchSearchEnginesVisitsStats($date, $date, 'visits', null, 'with_robots', 'lastsign', 'Europe/Moscow', 'Europe/Moscow');
+        $this->assertSame($count, array_sum(array_column($rows, 'value')));
 
         $this->assertSame(9, $count);
     }

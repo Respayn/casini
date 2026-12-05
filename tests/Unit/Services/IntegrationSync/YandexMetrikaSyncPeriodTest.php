@@ -37,6 +37,14 @@ class YandexMetrikaSyncPeriodTest extends TestCase
         $this->assertNull($this->syncPeriod->nightly(Carbon::parse('2026-08-17'), '2026-08-18'));
     }
 
+    public function test_first_enabled_day_is_kept_when_counter_and_application_offsets_differ(): void
+    {
+        $from = Carbon::parse('2026-12-04', 'UTC');
+        $to = Carbon::parse('2026-12-04', 'Europe/Moscow');
+
+        $this->assertSame(['2026-12-01', '2026-12-04'], $this->dates($this->syncPeriod->range($from, $to, '2026-12-04')));
+    }
+
     public function test_backfill_range_keeps_several_months(): void
     {
         $period = $this->syncPeriod->range(
@@ -69,14 +77,14 @@ class YandexMetrikaSyncPeriodTest extends TestCase
         $this->assertSame(['2026-10-01', '2026-10-31'], $this->dates($period));
     }
 
-    public function test_requested_range_starts_from_first_day_of_from_month(): void
+    public function test_requested_range_preserves_first_requested_day(): void
     {
         $period = $this->syncPeriod->requestedRange(
             Carbon::parse('2026-10-15'),
             Carbon::parse('2026-11-05'),
         );
 
-        $this->assertSame(['2026-10-01', '2026-11-05'], $this->dates($period));
+        $this->assertSame(['2026-10-15', '2026-11-05'], $this->dates($period));
     }
 
     /**

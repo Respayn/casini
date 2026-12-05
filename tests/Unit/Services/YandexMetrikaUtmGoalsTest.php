@@ -28,6 +28,7 @@ class YandexMetrikaUtmGoalsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 2,
                 'data' => [
                     [
                         'dimensions' => [

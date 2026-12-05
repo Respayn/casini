@@ -28,17 +28,18 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 3,
                 'data' => [
                     [
-                        'dimensions' => [['id' => '111', 'name' => 'Заявка']],
+                        'dimensions' => [['id' => '111', 'name' => 'Заявка'], ['name' => '2026-08-18']],
                         'metrics' => [10, 5],
                     ],
                     [
-                        'dimensions' => [['id' => '222', 'name' => 'Звонок']],
+                        'dimensions' => [['id' => '222', 'name' => 'Звонок'], ['name' => '2026-08-18']],
                         'metrics' => [3],
                     ],
                     [
-                        'dimensions' => [['id' => '999', 'name' => 'Чужая цель']],
+                        'dimensions' => [['id' => '999', 'name' => 'Чужая цель'], ['name' => '2026-08-18']],
                         'metrics' => [100],
                     ],
                 ],
@@ -83,6 +84,7 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
             }))
             ->andReturn(
                 [
+                    'total_rows' => 1,
                     'data' => [
                         [
                             'dimensions' => [['id' => '333', 'name' => 'Заявка'], ['name' => '2026-07-20']],
@@ -91,6 +93,7 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
                     ],
                 ],
                 [
+                    'total_rows' => 1,
                     'data' => [
                         [
                             'dimensions' => [['id' => '333', 'name' => 'Заявка'], ['name' => '2026-08-03']],
@@ -132,6 +135,7 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
                 return true;
             }))
             ->andReturn([
+                'total_rows' => 3,
                 'data' => [
                     [
                         'dimensions' => [
@@ -164,9 +168,10 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
             [111],
             null,
             YandexMetrikaIntegrationSettingsData::DEFAULT_DATA_MODE,
-            'automatic'
+            ' last_yandex_direct_click '
         );
 
+        $this->assertSame('automatic', $captured['attribution']);
         $this->assertSame('ym:s:goal111reaches', $captured['metrics']);
         $this->assertSame('ym:s:goal,ym:s:<attribution>DirectClickOrder', $captured['dimensions']);
         $this->assertStringContainsString('ym:s:<attribution>DirectClickOrder!n', (string) $captured['filters']);
@@ -183,9 +188,10 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
     {
         $client = Mockery::mock(YandexMetrikaClientInterface::class);
         $client->shouldReceive('getVisitsReport')->once()->andReturn([
+            'total_rows' => 2,
             'data' => [
-                ['dimensions' => [['id' => '111', 'name' => 'Заявка']], 'metrics' => [7]],
-                ['dimensions' => [['id' => '111', 'name' => 'Заявка']], 'metrics' => [2]],
+                ['dimensions' => [['id' => '111', 'name' => 'Заявка'], ['name' => '2026-08-18']], 'metrics' => [7]],
+                ['dimensions' => [['id' => '222', 'name' => 'Звонок'], ['name' => '2026-08-18']], 'metrics' => [2]],
             ],
         ]);
 
@@ -193,7 +199,7 @@ class YandexMetrikaDirectSummaryGoalsTest extends TestCase
             'oauth_token' => 'token',
             'oauth_yandex_login' => 'login',
             'counter_id' => 123,
-            'goals' => [111],
+            'goals' => [111, 222],
             'goals_metric' => 'target_visits',
             'data_mode' => 'with_robots',
             'attribution_model' => 'lastsign',

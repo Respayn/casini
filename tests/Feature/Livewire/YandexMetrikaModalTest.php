@@ -56,6 +56,7 @@ class YandexMetrikaModalTest extends TestCase
                         'id' => 12345678,
                         'site' => 'example.ru',
                         'name' => 'Example',
+                        'time_zone_name' => 'Europe/Moscow',
                     ],
                     [
                         'id' => 87654321,
@@ -79,7 +80,6 @@ class YandexMetrikaModalTest extends TestCase
             ->assertDispatched('modal-show')
             ->assertSee('Номер счетчика')
             ->assertSee('Сначала включите синхронизацию')
-            ->assertSee('часовым поясом счётчика в Яндекс Метрике')
             ->assertSee('Добавить фильтр по странице входа')
             ->assertSee('Откуда считаем цели?')
             ->assertSee('Из отчёта UTM-метки')
@@ -87,6 +87,23 @@ class YandexMetrikaModalTest extends TestCase
             ->assertSee('Выберите цели, по которым хотите получать статистику')
             ->assertDontSee('По какому параметру рассчитываем достижение целей?')
             ->assertSee('Проверить работу интеграции');
+    }
+
+    #[Test]
+    public function test_modal_shows_disabled_counter_timezone_field(): void
+    {
+        $component = Livewire::actingAs($this->createUserWithAgency())
+            ->test('pages::system-settings.client-project-form')
+            ->set('clientProjectForm.projectType', ProjectType::CONTEXT_AD->value)
+            ->call('selectIntegration', 'yandex_metrika')
+            ->assertDontSee('Основной часовой пояс агентства')
+            ->assertSee('Часовой пояс счётчика')
+            ->assertSee('По нему Касини определяет, к какому дню относятся визиты и достижения целей.');
+
+        $this->assertMatchesRegularExpression(
+            '/<input\b(?=[^>]*\bdisabled\b)(?=[^>]*\bid="metrika-counter-time-zone")[^>]*>/',
+            $component->html(),
+        );
     }
 
     #[Test]
@@ -104,7 +121,7 @@ class YandexMetrikaModalTest extends TestCase
                 'counter_id' => 12345678,
                 'counter_domain' => 'example.ru',
                 'counter_time_zone' => 'Asia/Yekaterinburg',
-                'attribution_model' => AttributionModel::AUTOMATIC->value,
+                'attribution_model' => ' lastsign ',
                 'data_mode' => 'without_robots',
                 'filters' => [
                     'entry_page' => '!*promo*',
@@ -127,7 +144,7 @@ class YandexMetrikaModalTest extends TestCase
             ->assertSet("integrationSettings.{$integration->id}.isEnabled", true)
             ->assertSet("integrationSettings.{$integration->id}.settings.counter_id", 12345678)
             ->assertSet("integrationSettings.{$integration->id}.settings.counter_time_zone", 'Asia/Yekaterinburg')
-            ->assertSet("integrationSettings.{$integration->id}.settings.attribution_model", 'automatic')
+            ->assertSet("integrationSettings.{$integration->id}.settings.attribution_model", 'cross_device_last_significant')
             ->assertSet("integrationSettings.{$integration->id}.settings.data_mode", 'without_robots')
             ->assertSet("integrationSettings.{$integration->id}.settings.filters.entry_page", '!*promo*')
             ->assertSet("integrationSettings.{$integration->id}.settings.reports.goals_utm", true)
@@ -288,7 +305,32 @@ class YandexMetrikaModalTest extends TestCase
         $this->assertArrayHasKey('counters', $result);
         $this->assertSame('12345678', $result['counters'][0]['value']);
         $this->assertSame('12345678 (example.ru)', $result['counters'][0]['label']);
+        $this->assertSame('Europe/Moscow', $result['counters'][0]['time_zone_name']);
+        $this->assertSame('', $result['counters'][1]['time_zone_name']);
         $this->assertSame('87654321 (shop.test)', $result['counters'][1]['label']);
+    }
+
+    #[Test]
+    public function test_reauthorizing_yandex_metrika_keeps_the_saved_counter_and_goals(): void
+    {
+        $integration = Integration::query()->where('code', 'yandex_metrika')->firstOrFail();
+        $this->fakeCountersResponse();
+
+        Livewire::actingAs($this->createUserWithAgency())
+            ->test('pages::system-settings.client-project-form')
+            ->set('clientProjectForm.projectType', ProjectType::SEO_PROMOTION->value)
+            ->call('setIntegrationSettings', $integration->id, [
+                'is_enabled' => true,
+                'reports' => ['goals_search_engines' => true],
+                'counter_id' => 12345678,
+                'goals' => [101, 202],
+                'oauth_token' => 'old-token',
+            ])
+            ->call('selectIntegration', 'yandex_metrika')
+            ->call('applyYandexMetrikaOAuthTokens', ['oauth_token' => 'new-token'])
+            ->assertSet('selectedIntegration.settings.oauth_token', 'new-token')
+            ->assertSet('selectedIntegration.settings.counter_id', 12345678)
+            ->assertSet('selectedIntegration.settings.goals', [101, 202]);
     }
 
     #[Test]
@@ -329,11 +371,43 @@ class YandexMetrikaModalTest extends TestCase
     #[Test]
     public function test_attribution_options_use_dictionary_labels(): void
     {
-        $labels = array_column(AttributionModel::options(), 'label');
+        $this->assertSame([
+            ['value' => 'cross_device_first', 'label' => 'Первый переход (кросс-девайс)'],
+            ['value' => 'last', 'label' => 'Последний переход'],
+            ['value' => 'cross_device_last_significant', 'label' => 'Последний значимый переход (кросс-девайс)'],
+            ['value' => 'automatic', 'label' => 'Автоматическая атрибуция'],
+        ], AttributionModel::options());
+    }
 
-        $this->assertContains('Автоматическая атрибуция', $labels);
-        $this->assertContains('Последний переход из Директа', $labels);
-        $this->assertSame('last_yandex_direct_click', AttributionModel::options()[3]['value']);
+    #[Test]
+    public function test_legacy_attribution_is_rendered_as_the_current_model(): void
+    {
+        $component = Livewire::actingAs($this->createUserWithAgency())
+            ->test('pages::system-settings.client-project-form')
+            ->call('selectIntegration', 'yandex_metrika')
+            ->set('selectedIntegration.settings.attribution_model', ' lastsign ');
+
+        $this->assertStringContainsString(
+            'attribution_model\u0022:\u0022cross_device_last_significant',
+            $component->html(),
+        );
+    }
+
+    #[Test]
+    public function test_normalizes_all_legacy_attribution_codes(): void
+    {
+        foreach ([
+            ' first ' => AttributionModel::CROSS_DEVICE_FIRST,
+            'lastsign' => AttributionModel::CROSS_DEVICE_LAST_SIGNIFICANT,
+            'last_yandex_direct_click ' => AttributionModel::AUTOMATIC,
+            'cross_device_last_yandex_direct_click' => AttributionModel::AUTOMATIC,
+            ' last ' => AttributionModel::LAST,
+            'invalid' => AttributionModel::AUTOMATIC,
+            '' => AttributionModel::AUTOMATIC,
+        ] as $legacy => $current) {
+            $this->assertSame($current, AttributionModel::normalize($legacy));
+        }
+        $this->assertSame(AttributionModel::AUTOMATIC, AttributionModel::normalize(null));
     }
 
     #[Test]
@@ -355,6 +429,29 @@ class YandexMetrikaModalTest extends TestCase
                 'goals' => [],
             ])
             ->assertHasErrors(['goals']);
+    }
+
+    #[Test]
+    public function test_goal_picker_uses_standard_checkbox_and_search_for_both_project_types(): void
+    {
+        $user = $this->createUserWithAgency();
+
+        foreach ([ProjectType::CONTEXT_AD, ProjectType::SEO_PROMOTION] as $type) {
+            $component = Livewire::actingAs($user)
+                ->test('pages::system-settings.client-project-form')
+                ->set('clientProjectForm.projectType', $type->value)
+                ->call('selectIntegration', 'yandex_metrika')
+                ->assertSee('Поиск по названию или номеру цели')
+                ->assertSee('Цели не найдены');
+
+            $this->assertMatchesRegularExpression(
+                '/<input\b(?=[^>]*type="text")(?=[^>]*x-model="goalSearchQuery")[^>]*>/',
+                $component->html(),
+            );
+            $this->assertStringContainsString('class="checkbox-input"', $component->html());
+            $this->assertStringContainsString('x-on:change="setGoalSelected(goal.id, $event.target.checked)"', $component->html());
+            $this->assertStringNotContainsString('x-on:click.prevent="toggleGoal(goal.id)"', $component->html());
+        }
     }
 
     #[Test]

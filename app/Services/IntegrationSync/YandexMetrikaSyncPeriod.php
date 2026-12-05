@@ -6,8 +6,7 @@ use Illuminate\Support\Carbon;
 use Src\Domain\ValueObjects\DateTimeRange;
 
 /**
- * Период запроса к API Метрики. В БД Метрики лежат суммы за месяц,
- * поэтому запрос всегда начинается с 1-го числа месяца.
+ * Календарные границы сбора Метрики.
  */
 class YandexMetrikaSyncPeriod
 {
@@ -24,7 +23,7 @@ class YandexMetrikaSyncPeriod
      */
     public function range(Carbon $from, Carbon $to, string $syncEnabledAt): ?DateTimeRange
     {
-        $enabledAt = $this->parseDate($syncEnabledAt);
+        $enabledAt = $this->parseDate($syncEnabledAt, $to->timezoneName);
 
         if ($enabledAt === null) {
             return null;
@@ -36,7 +35,7 @@ class YandexMetrikaSyncPeriod
             return null;
         }
 
-        $from = $from->copy()->startOfMonth()->startOfDay();
+        $from = Carbon::parse($from->toDateString(), $to->timezoneName)->startOfMonth();
         $enabledMonth = $enabledAt->copy()->startOfMonth();
 
         if ($from->lessThan($enabledMonth)) {
@@ -53,7 +52,7 @@ class YandexMetrikaSyncPeriod
     public function requestedRange(Carbon $from, Carbon $to): ?DateTimeRange
     {
         $to = $to->copy()->startOfDay();
-        $from = $from->copy()->startOfMonth()->startOfDay();
+        $from = $from->copy()->startOfDay();
 
         if ($from->greaterThan($to)) {
             return null;
@@ -62,7 +61,23 @@ class YandexMetrikaSyncPeriod
         return new DateTimeRange($from->toDateTimeImmutable(), $to->toDateTimeImmutable());
     }
 
-    private function parseDate(string $value): ?Carbon
+    /** @return array{Carbon, Carbon}|null */
+    public function completeMonths(Carbon $from, Carbon $to, Carbon $lastClosedDay): ?array
+    {
+        $firstMonth = $from->copy()->startOfMonth();
+        if ($from->day !== 1) {
+            $firstMonth->addMonth();
+        }
+
+        $lastDay = $to->copy()->endOfMonth()->startOfDay()->min($lastClosedDay);
+        if ($to->lt($lastDay)) {
+            $lastDay = $to->copy()->startOfMonth()->subDay();
+        }
+
+        return $firstMonth->lte($lastDay) ? [$firstMonth, $lastDay] : null;
+    }
+
+    private function parseDate(string $value, string $timezone): ?Carbon
     {
         $value = trim($value);
 
@@ -71,7 +86,7 @@ class YandexMetrikaSyncPeriod
         }
 
         try {
-            return Carbon::parse($value)->startOfDay();
+            return Carbon::parse(Carbon::parse($value, $timezone)->toDateString(), $timezone);
         } catch (\Throwable) {
             return null;
         }
