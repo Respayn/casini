@@ -74,6 +74,7 @@
     @else
         @php $isFlatView = $this->isFlatGroupingView; @endphp
         <div
+            class="mt-3"
             wire:key="reports-groups-{{ $isFlatView ? 'flat' : $grouping }}"
             x-data="{ expandedGroups: {}, isFlat: {{ $isFlatView ? 'true' : 'false' }} }"
         >
